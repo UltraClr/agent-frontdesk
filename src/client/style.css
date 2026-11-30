@@ -2181,6 +2181,13 @@ a.coordinator-task:focus-visible { outline-offset: -2px; }
 .coordinator-channel .lucide:last-child { margin-left: auto; }
 .coordinator-inbox { color: var(--text); font-weight: 600; }
 .inbox-dialog { width: min(620px, calc(100vw - 24px)); }
+.health-dialog { width: min(680px, calc(100vw - 24px)); }
+.health-content { display: grid; gap: 10px; }
+.health-content ul { list-style: none; padding: 0; margin: 0; display: grid; gap: 8px; }
+.health-item { padding: 10px 12px; border: 1px solid var(--border); border-radius: 9px; overflow-wrap: anywhere; }
+.health-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.health-item p { margin-block: 6px 0; color: var(--muted); font-size: 12px; }
+.health-empty { color: var(--muted); font-size: 12px; }
 .inbox-controls, .inbox-item-heading, .inbox-links { display: flex; align-items: center; gap: 8px; }
 .inbox-content { display: grid; gap: 18px; }
 .inbox-content h3 { font-size: 13px; margin-block: 0 8px; }

@@ -17,6 +17,7 @@ import './js/diagrams.js';
 import { NewOptions } from './js/new-options.js';
 import { GroupPanel } from './js/groups.js';
 import { InboxDialog } from './js/inbox.js';
+import { HealthDialog } from './js/health.js';
 import { weixinDialog } from './js/weixin.js';
 import { agentRows, newAgentsView, AVATAR_TYPES, AVATAR_MAX_BYTES } from './js/agents.js';
 import { referenceChoices, insertReference, referenceMeta } from './js/references.js';
@@ -87,6 +88,7 @@ const ELEMENTS = {
   'onboard-dialog': HTMLDialogElement,
   'onboard-path': HTMLParagraphElement,
   'onboard-prompt': HTMLPreElement,
+  'open-health': HTMLButtonElement,
   'open-profile': HTMLButtonElement,
   'open-settings': HTMLButtonElement,
   'permission': HTMLSelectElement,
@@ -1242,6 +1244,10 @@ const inbox = new InboxDialog(id => engine(id), hash => {
   void followRoute();
 });
 const inboxButton = () => `<button type="button" class="coordinator-channel coordinator-inbox" data-coordinator-inbox aria-haspopup="dialog">${icon('inbox')}<span>${t('待你处理')}</span>${icon('chevron-right')}</button>`;
+// What each engine says about its desktop (its connection, the controls its profile no longer
+// finds, the last park): the page had no place that showed it, and it is what explains a send
+// that did nothing.
+const health = new HealthDialog(id => engine(id));
 
 function renderCoordinator() {
   const view = coordinatorView;
@@ -2371,6 +2377,7 @@ function changeSetting(key: string, value: string): boolean {
   return true;
 }
 $('open-profile').addEventListener('click', () => showMenu($('open-profile'), PROFILE_MENU, { label: t('我的'), onPick: item => item.run() }));
+$('open-health').addEventListener('click', () => health.open());
 $('open-settings').addEventListener('click', () => { renderSettings(); $('settings-dialog').showModal(); void loadVoice(); });
 $('toggle-rail').addEventListener('click', () => { changeSetting('bubble', appearance.bubble === 'side' ? 'below' : 'side'); });
 $('close-settings').addEventListener('click', () => $('settings-dialog').close());

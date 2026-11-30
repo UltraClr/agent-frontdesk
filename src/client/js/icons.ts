@@ -5,6 +5,7 @@
 // is here. A name that is not (one a skin or a plugin's module asks for) is still drawn: the whole
 // set is fetched then, once, as a chunk of its own.
 import replaceElement from 'lucide/dist/esm/replaceElement.js';
+import Activity from 'lucide/dist/esm/icons/activity.js';
 import AppWindow from 'lucide/dist/esm/icons/app-window.js';
 import ArrowDown from 'lucide/dist/esm/icons/arrow-down.js';
 import ArrowLeft from 'lucide/dist/esm/icons/arrow-left.js';
@@ -67,7 +68,7 @@ import X from 'lucide/dist/esm/icons/x.js';
 
 // By the name lucide gives each icon ("file-check-2" is "FileCheck2"): replaceElement looks them up so.
 const drawn: Record<string, unknown> = {
-  AppWindow, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ArrowUpRight, AtSign, BookmarkPlus, BookOpen, Bot, Check, ChevronDown, ChevronRight, ChevronsRight, CircleAlert, CircleStop, Clock3, Code, Copy,
+  Activity, AppWindow, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ArrowUpRight, AtSign, BookmarkPlus, BookOpen, Bot, Check, ChevronDown, ChevronRight, ChevronsRight, CircleAlert, CircleStop, Clock3, Code, Copy,
   Download, Ellipsis, ExternalLink, File, FileCheck2, FileText, Folder, FolderOpen, FolderSearch, GripVertical, History, Inbox, Info, ListChecks, ListFilter, ListPlus,
   Mail, MessageSquareQuote, MessagesSquare, Mic, MonitorSmartphone, Network, PanelLeft, PanelLeftClose, PanelRight, Pencil, Plus, RefreshCw, ScanLine, Search, Send,
   Settings, Sparkles, Square, SquarePen, Terminal, TextCursorInput, UsersRound, Wrench, X,

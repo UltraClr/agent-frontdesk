@@ -378,6 +378,15 @@ const EN: Record<string, string> = {
   '把下面这段话发给你的桌面版 AI（Claude、Codex、Antigravity 或其他）。它会复用工作台现成的页面和能力，只接自己的数据、选好把消息送进它桌面版的通道。': 'Paste this prompt into your desktop AI (Claude, Codex, Antigravity, or another). It reuses the pages and features Frontdesk already has, connects only its own data, and picks how messages reach its desktop app.',
   '读工作台的接入手册': 'Read the Frontdesk guide', '选好进桌面版的通道': 'Pick how messages reach its desktop app', '分阶段接数据、补能力': 'Connect its data, one capability at a time', '真实走一遍后交付': 'Try it for real, then ship',
   '提示词': 'Prompt', '复制手册路径': 'Copy guide path', '复制提示词': 'Copy prompt', '已选中，按 ⌘C 复制': 'Selected. Press ⌘C to copy.', '已选中，按 Ctrl+C 复制': 'Selected. Press Ctrl+C to copy.', '已复制路径': 'Path copied', '手册位置：': 'Guide: ', '工作台项目目录': 'Frontdesk project folder',
+  // The health panel (src/client/js/health.ts): what the page draws, and the park issues it names.
+  '引擎体检': 'Engine health', '重新检测': 'Check again', '正在检查每个引擎…': 'Checking each engine…', '正常': 'Healthy',
+  '可用，但有隐患': 'Works, with a risk', '已连接': 'Connected', '界面与配置全部对得上': 'Every control matches its profile',
+  '这些控件只能按名字或位置找到：{controls}': 'These controls are found only by name or place now: {controls}',
+  '上次操作后：{issues}': 'After the last action: {issues}', '上次操作：{command}': 'Last action: {command}',
+  '还没有可检查的引擎': 'There is no engine to check yet',
+  '界面还没检查过（用过这个引擎后会自动检查）': "The controls have not been checked yet (they are checked once you use this engine)",
+  '窗口位置没还原': 'the window is not back where it was', '层叠顺序没还原': 'the window is not back in its place in the stack',
+  '前台没还原': 'the front did not come back', '前台被占得太久': 'the front was held too long',
 };
 
 // What the server and the engines' adapters report (errors, status notes, approval prompts).

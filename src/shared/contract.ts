@@ -255,7 +255,8 @@ export interface Model {
 }
 /** `stale`: the controls of the desktop app that its accessibility profile no longer finds by their marks (DesktopAutomation#staleControls): sending still works where their names do. */
 /** `park` (Windows): the engine's last park of its window, while recent, when it did not put everything back (DesktopAutomation#parkTrouble). */
-export interface EngineStatus { connected: boolean; error?: string; stale?: string[]; park?: { command: string; issues: string[]; at: number }; [extra: string]: unknown }
+/** `checked`: whether a check of those controls has answered at all. Without it a status says nothing about them; with `checked: true` and no `stale` it says they all match. */
+export interface EngineStatus { connected: boolean; error?: string; checked?: boolean; stale?: string[]; park?: { command: string; issues: string[]; at: number }; [extra: string]: unknown }
 export interface Project { pinned?: boolean; id: string; name: string; cwd: string; space?: string }
 
 export interface SessionCandidate {

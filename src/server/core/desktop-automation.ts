@@ -187,6 +187,9 @@ class DesktopAutomation {
   view: PageView | null = null; options = new Map<string, { options: NewOption[]; at: number }>();
   // The profile's locators the last checks named (how many checks in a row), and the ones reported.
   beats = 0; suspects = new Map<string, number>(); stale: string[] = [];
+  // Whether a check of the profile's controls has answered at all: a status that has never checked
+  // says nothing about them, which is not the same as saying they all match.
+  controlsChecked = false;
   // engine: the flow and profile name ('claude' → claude-desktop.swift + profiles/claude.json);
   // label: how the person knows the app ("Claude 桌面版").
   constructor({ engine, label, cacheDir = helperCacheDir(), platform = process.platform, runner = run, parkMs = 45_000, warmEveryMs = 10_000 }: AutomationOptions) {
@@ -369,6 +372,7 @@ class DesktopAutomation {
   // that did not check (the page was not built yet) says nothing either way.
   checked(result: HelperResult): void {
     if (!result.ok || result['checked'] !== true) return;
+    this.controlsChecked = true;
     const named = new Set([...list(result['drift']), ...list(result['differ'])].map(String));
     for (const key of [...this.suspects.keys()]) if (!named.has(key)) this.suspects.delete(key);
     for (const key of named) this.suspects.set(key, (this.suspects.get(key) ?? 0) + 1);

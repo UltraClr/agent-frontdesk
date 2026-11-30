@@ -281,7 +281,8 @@ class CodexBridge extends EventEmitter {
       connected: this.isReady, error,
       account: this.accountInfo,
       engine: 'codex',
-      ...(this.ui.staleControls?.().length ? { stale: this.ui.staleControls() } : {}),
+      checked: this.ui.controlsChecked,
+      ...(this.ui.staleControls().length ? { stale: this.ui.staleControls() } : {}),
       ...(park ? { park: { command: park.command, issues: park.issues, at: park.at } } : {}),
     };
   }
