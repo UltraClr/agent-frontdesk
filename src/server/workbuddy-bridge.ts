@@ -27,8 +27,25 @@ const output = (value: unknown) => typeof value === 'string' ? value : value == 
 export const workBuddySendBlocked = '请在 WorkBuddy 桌面端发送消息';
 const unavailable = (message: string, status = 409) => failure(message, { status, notSent: true });
 
+// The console reads an open chat every few seconds (the session observer), so a transcript is
+// parsed once and kept until its file changes: a long session is tens of megabytes, and parsing it
+// again for every sample costs more than everything else the server does. Only the newest few are
+// kept (a transcript is the bulk of the memory).
+const PARSED_TRANSCRIPTS = 8;
+// A returned history belongs to its caller (a run may describe the turn it is driving), so the
+// cached turns are copied: the copy keeps the class, its own arrays and its own message objects.
+const copyTurns = (turns: UnifiedTurn[]): UnifiedTurn[] => turns.map(turn => Object.assign(
+  Object.create(Object.getPrototypeOf(turn)) as UnifiedTurn, turn, {
+    messages: turn.messages.map(message => ({ ...message })),
+    steps: turn.steps.map(step => ({ ...step })),
+    timeline: turn.timeline.map(entry => ({ ...entry })),
+    artifacts: turn.artifacts.map(artifact => ({ ...artifact })),
+    userImages: turn.userImages.map(image => ({ ...image })),
+  }));
+
 export class WorkBuddyBridge {
   private index?: { until: number; files: Map<string, string> };
+  private parsed = new Map<string, { file: string; size: number; mtimeMs: number; turns: UnifiedTurn[] }>();
   readonly database: string;
 
   constructor(readonly home = path.join(os.homedir(), '.workbuddy')) {
@@ -90,12 +107,14 @@ export class WorkBuddyBridge {
     return this.index.files.get(id);
   }
 
-  async read(id: string): Promise<History> {
-    const row = validId(id) && this.rows('AND id = ?', [id])[0];
-    if (!row) throw unavailable('找不到这个 WorkBuddy 会话', 404);
-    const session = this.session(row), turns: UnifiedTurn[] = [];
-    const file = this.transcript(id);
-    if (!file) return { session, turns };
+  // A session's transcript as turns, kept until the file changes (its size and modification time).
+  private async turnsOf(id: string, file: string): Promise<UnifiedTurn[]> {
+    const stat = fs.statSync(file), cached = this.parsed.get(id);
+    if (cached && cached.file === file && cached.size === stat.size && cached.mtimeMs === stat.mtimeMs) {
+      this.parsed.delete(id); this.parsed.set(id, cached); // a copy: the newest stays last
+      return cached.turns;
+    }
+    const turns: UnifiedTurn[] = [];
     const lines = readline.createInterface({ input: fs.createReadStream(file), crlfDelay: Infinity });
     let turn: UnifiedTurn | undefined;
     let tools = new Map<string, UnifiedStep>();
@@ -138,6 +157,20 @@ export class WorkBuddyBridge {
         }
       }
     }
+    for (const item of turns) assignPhases(item);
+    this.parsed.delete(id); this.parsed.set(id, { file, size: stat.size, mtimeMs: stat.mtimeMs, turns });
+    while (this.parsed.size > PARSED_TRANSCRIPTS) this.parsed.delete(this.parsed.keys().next().value!);
+    return turns;
+  }
+
+  async read(id: string): Promise<History> {
+    const row = validId(id) && this.rows('AND id = ?', [id])[0];
+    if (!row) throw unavailable('找不到这个 WorkBuddy 会话', 404);
+    const session = this.session(row);
+    const file = this.transcript(id);
+    if (!file) return { session, turns: [] };
+    const turns = copyTurns(await this.turnsOf(id, file));
+    const turn = turns[turns.length - 1];
     if (turn) {
       // The database describes the latest run. Earlier messages can end after a tool or
       // fail before the next user message, so a new user message is not completion evidence.
@@ -149,7 +182,6 @@ export class WorkBuddyBridge {
         turn.completedAt = now(row.last_activity_at ?? row.updated_at);
       } else if (native === 'running') turn.status = 'running';
     }
-    for (const item of turns) assignPhases(item);
     return { session, turns };
   }
 

@@ -44,7 +44,10 @@ export class InboxDialog {
     this.dialog.showModal();
     this.render();
     void this.refresh();
-    this.timer = setInterval(() => { if (!document.hidden) void this.refresh(); }, 5000);
+    // Reading the inbox asks every desktop app for its pending requests (measured: about six
+    // seconds with the apps this console talks to), so polling sooner than that only left a
+    // request in flight at all times.
+    this.timer = setInterval(() => { if (!document.hidden) void this.refresh(); }, 8000);
   }
 
   private row(item: InboxItem) {

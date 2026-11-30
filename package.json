@@ -14,13 +14,14 @@
   "main": "dist/server/server.js",
   "scripts": {
     "build": "vite build && tsc -p tsconfig.server.json",
-    "start": "npm run build && node dist/server/server.js",
+    "start": "node scripts/start.mjs",
     "dev": "concurrently -k -n server,web -c blue,magenta \"npm:dev:server\" \"npm:dev:web\"",
     "dev:server": "node scripts/dev-server.mjs",
     "dev:web": "vite",
     "test": "node --import tsx --test test/*.test.ts",
     "typecheck": "tsc -p tsconfig.server.json --noEmit && tsc -p tsconfig.client.json && tsc -p tsconfig.test.json",
-    "check": "npm run typecheck && npm run build"
+    "check": "npm run typecheck && npm run build",
+    "start:build": "npm run build && node dist/server/server.js"
   },
   "keywords": [
     "ai-agents",
