@@ -671,7 +671,7 @@ class ClaudeBridge {
   coordinationCatalog() {
     const index = this.desktopIndex().filter(meta => !meta.isArchived);
     const groups = this.manualGroups(), byLocal = new Map(index.map(meta => [meta.localId, meta]));
-    return index.flatMap(meta => {
+    const items = index.flatMap(meta => {
       if (!meta.id) return [];
       const root = byLocal.get(meta.parentLocalId) || meta;
       const project = root.localId && groups.get(root.localId);
@@ -679,6 +679,17 @@ class ClaudeBridge {
         project: project ? project.name : path.basename(root.originCwd || root.cwd),
         updatedAt: meta.lastActivityAt || meta.createdAt || 0 }];
     });
+    const known = new Set(items.map(item => item.id));
+    for (const id of this.terminalFiles().keys()) {
+      if (known.has(id)) continue;
+      const parsed = this.parse(id), latest = parsed?.turns.at(-1);
+      if (!parsed || !latest) continue;
+      const cwd = parsed.cwd || '';
+      items.push({ id, title: parsed.title || latest.userPrompt.slice(0, 60) || '新会话', cwd,
+        project: cwd && !this.isScratch(cwd) ? this.repoFor(cwd) : '',
+        updatedAt: parsed.mtimeMs });
+    }
+    return items.sort((a, b) => Number(b.updatedAt) - Number(a.updatedAt));
   }
 
   list(): UnifiedSession[] {
@@ -720,7 +731,7 @@ class ClaudeBridge {
       if (known.has(id)) continue;
       const parsed = this.parse(id), latest = parsed?.turns.at(-1);
       if (!parsed || !latest) continue;
-      const cwd = parsed.cwd || '', running = sessionRunning(null, parsed);
+      const cwd = parsed.cwd || '', running = this.cliRuns.has(id) || sessionRunning(null, parsed);
       sessions.push(new UnifiedSession({ id, engine: 'claude',
         title: parsed.title || latest.userPrompt.slice(0, 60) || '新会话',
         updatedAt: new Date(parsed.mtimeMs).toISOString(), cwd, status: running ? 'busy' : 'idle', isDesktopActive: false,
@@ -756,7 +767,7 @@ class ClaudeBridge {
   read(id: string): History {
     const parsed = this.parse(id);
     if (!parsed) throw Object.assign(new Error('找不到这个 Claude 会话的记录'), { status: 404 });
-    const meta = this.metaFor(id), running = sessionRunning(meta, parsed);
+    const meta = this.metaFor(id), running = this.cliRuns.has(id) || sessionRunning(meta, parsed);
     const turns = parsed.turns.map(turn => ({ ...turn, steps: turn.steps.map(step => ({ ...step })) }));
     const last = turns.at(-1);
     if (last && !last.statusEvidence) last.status = running ? 'running' : 'unknown';
@@ -902,11 +913,15 @@ class ClaudeBridge {
     const results = await this.control(['get_usage']);
     return usageOf(results['get_usage']);
   }
+  private cliReady(): boolean { return !!this.bin && this.authStatus().loggedIn; }
   async sendBlockedReason(id?: string | null): Promise<string | undefined> {
     // A session the CLI started is resumed by the CLI itself: the desktop need not be running.
     if (id && this.isTerminal(id)) return this.bin ? '' : NO_CLI;
     const state = await this.desktop.check();
-    return state.available ? '' : state.reason;
+    if (state.available) return '';
+    // A new chat (including a dedicated group member) can start via the signed-in CLI when the desktop is closed.
+    if (!id && this.cliReady()) return '';
+    return state.reason;
   }
   media(sessionId: string, key: string): MediaFile | null {
     const match = /^(.+)-(\d+)$/.exec(key || '');
@@ -1032,7 +1047,12 @@ class ClaudeBridge {
     if (!input.prompt && !(input.attachments || []).length) throw Object.assign(new Error('请输入首条消息'), { status: 400 });
     function refuse(reason: string | undefined): never { throw Object.assign(new Error(reason), { status: 409 }); }
     const state = await this.desktop.check();
-    if (!state.available) refuse(state.reason);
+    if (!state.available) {
+      // When the desktop app is not running and no desktop-page option was picked, fall back to
+      // starting a new Claude Code CLI session directly (used by group members and CLI-only setups).
+      if (!input.expect?.length && this.cliReady()) return this.createViaCli(input);
+      refuse(state.reason);
+    }
     const known = new Set(this.desktopIndex().map(meta => meta.localId));
     let wanted: DesktopFlags;
     try { wanted = await this.desktopSettings(input); } catch (err) { refuse(messageOf(err)); }
@@ -1119,6 +1139,25 @@ class ClaudeBridge {
   // that CLI process is the one writer. `--resume` keeps the session id, the context and the history.
   private isTerminal(id: string): boolean { return !this.metaFor(id) && !!this.transcriptPath(id); }
 
+  private createViaCli(input: CreateInput): CreateResult {
+    if (!this.bin) throw Object.assign(new Error(NO_CLI), { status: 409, notSent: true });
+    const id = randomUUID();
+    const cwd = input.cwd && fs.existsSync(input.cwd) ? input.cwd : this.home;
+    const args = ['--session-id', id, '--permission-prompt-tool', 'stdio'];
+    if (input.model) args.push('--model', input.model);
+    if (input.reasoningEffort) args.push('--effort', input.reasoningEffort);
+    if (input.permissionMode) {
+      const mode = CLI_MODES.has(input.permissionMode) ? input.permissionMode : input.permissionMode === 'default' ? 'manual' : '';
+      if (mode) args.push('--permission-mode', mode);
+    }
+    const emitter = new EngineEvents();
+    this.terminalCache = undefined;
+    try { this.runCli(id, args, cwd, input, emitter); }
+    catch (err) { throw Object.assign(new Error(`没能启动 Claude Code：${messageOf(err)}`), { status: 409, notSent: true }); }
+    this.starts.set(id, emitter);
+    return { id, cwd, started: true };
+  }
+
   private sendViaCli(id: string, input: Partial<SendInput>, emitter: EngineEvents): void {
     const live = this.cliRuns.get(id);
     if (live) { emitter.emit('error', new Error('这个会话刚从这里发出过一条消息，还在跑')); return; }
@@ -1136,8 +1175,12 @@ class ClaudeBridge {
     // command line takes any more; it is the one that prompts.
     const recorded = parsed?.permissionMode || '';
     const mode = CLI_MODES.has(recorded) ? recorded : recorded === 'default' ? 'manual' : 'manual';
-    let child: ChildProcessByStdio<Writable, Readable, Readable>;
-    try { child = this.spawnCli(['--resume', id, '--permission-mode', mode, '--permission-prompt-tool', 'stdio'], parsed?.cwd); } catch (err) { emitter.emit('error', new Error(messageOf(err))); return; }
+    try { this.runCli(id, ['--resume', id, '--permission-mode', mode, '--permission-prompt-tool', 'stdio'], parsed?.cwd, input, emitter); }
+    catch (err) { emitter.emit('error', new Error(messageOf(err))); }
+  }
+
+  private runCli(id: string, args: string[], cwd: string | undefined, input: Partial<SendInput>, emitter: EngineEvents): void {
+    const child = this.spawnCli(args, cwd);
     this.cliRuns.set(id, child);
     const run: StreamRun = { emitter, interrupted: false, lastMessage: null, plan: null };
     const handle = createStreamHandler(id, run);
@@ -1177,13 +1220,13 @@ class ClaudeBridge {
         }
         try { handle(message); } catch { /* one record the console does not understand */ }
         // The CLI's own last word on the turn (createStreamHandler has just reported it).
-        if (get(message, 'type') === 'result') { settled = true; try { child.stdin.end(); } catch { /* gone */ } }
+        if (get(message, 'type') === 'result') { settled = true; this.terminalCache = undefined; try { child.stdin.end(); } catch { /* gone */ } }
       }
     });
     child.stderr.on('data', () => {});
     child.on('error', err => { this.cliRuns.delete(id); this.dropAsks(child); settle('failed', { message: `没能启动 Claude Code：${messageOf(err)}` }); });
     child.on('close', code => {
-      this.cliRuns.delete(id); this.dropAsks(child);
+      this.cliRuns.delete(id); this.dropAsks(child); this.terminalCache = undefined;
       if (settled) return;
       settle(run.interrupted ? 'interrupted' : code === 0 ? 'completed' : 'failed',
         code === 0 || run.interrupted ? undefined : { message: `Claude Code 退出码 ${code}` });
@@ -1473,7 +1516,12 @@ class ClaudeBridge {
     if (run) run.stopRequested = true;
     return { pending: true };
   }
-  dispose(): void { for (const run of this.runs.values()) { run.finished = true; clearInterval(run.timer); } this.runs.clear(); }
+  dispose(): void {
+    for (const run of this.runs.values()) { run.finished = true; clearInterval(run.timer); }
+    this.runs.clear();
+    for (const child of this.cliRuns.values()) { try { child.kill(); } catch {} }
+    this.cliRuns.clear(); this.cliAsks.clear();
+  }
 }
 
 // Transcript records (as the desktop writes them) → console events. Exported for the tests.

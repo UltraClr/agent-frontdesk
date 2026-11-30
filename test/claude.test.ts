@@ -1768,3 +1768,62 @@ test('a tool the CLI asks about is answered back on the same pipe', async () => 
   await assert.rejects(bridge.decide('ask-2', 'accept'), /已经回答过/);
   assert.equal(written.length, 2);
 });
+
+test('when the desktop is closed and the CLI is signed in, create() starts a CLI session and coordinationCatalog() lists CLI transcripts', async t => {
+  const { EventEmitter } = await import('node:events');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-home-'));
+  const work = path.join(home, 'member-work');
+  const project = path.join(home, '.claude', 'projects', '-work');
+  fs.mkdirSync(work, { recursive: true });
+  fs.mkdirSync(project, { recursive: true });
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+
+  const existingId = 'a1b2c3d4-0000-4000-8000-000000000099';
+  fs.writeFileSync(path.join(project, `${existingId}.jsonl`), [
+    { type: 'user', uuid: 'u1', sessionId: existingId, timestamp: '2026-11-30T01:00:00Z', cwd: work, message: { role: 'user', content: [{ type: 'text', text: '已有终端会话' }] } },
+    { type: 'assistant', uuid: 'a1', sessionId: existingId, timestamp: '2026-11-30T01:00:02Z', cwd: work, message: { role: 'assistant', content: [{ type: 'text', text: '收到' }], stop_reason: 'end_turn' } },
+  ].map(line => JSON.stringify(line)).join('\n'));
+
+  const desktop = fake<ClaudeDesktop>({ check: async () => ({ available: false, reason: 'Claude 桌面版没有在运行' }) });
+  const bridge = new ClaudeBridge({ home, desktopHome: macDesktopHome(home), env: {}, bin: '/bin/claude-test', desktop });
+  bridge.authStatus = () => ({ at: Date.now(), loggedIn: true, error: '' });
+
+  assert.equal(await bridge.sendBlockedReason(null), '');
+  assert.ok(bridge.coordinationCatalog().some(item => item.id === existingId), 'terminal session appears in coordination catalog');
+
+  const spawned: Array<{ args: string[]; cwd?: string }> = [];
+  const written: string[] = [];
+  let emitStdout: ((chunk: string) => void) | null = null;
+  let emitClose: ((code: number) => void) | null = null;
+  bridge.spawnCli = ((args: string[], cwd?: string) => {
+    spawned.push({ args, cwd });
+    const proc = Object.assign(new EventEmitter(), {
+      stdout: new EventEmitter(),
+      stderr: new EventEmitter(),
+      stdin: { write: (chunk: string) => { written.push(chunk); return true; }, on: () => {}, end: () => {} },
+      kill: () => true,
+    });
+    emitStdout = chunk => proc.stdout.emit('data', chunk);
+    emitClose = code => proc.emit('close', code);
+    return proc;
+  }) as unknown as ClaudeBridge['spawnCli'];
+
+  const created = await bridge.create({ prompt: '分析架构方案', cwd: work, model: 'opus' });
+  assert.equal(created.started, true);
+  assert.equal(created.cwd, work);
+  assert.equal(spawned.length, 1);
+  assert.ok(spawned[0]!.args.includes('--session-id'));
+  assert.ok(spawned[0]!.args.includes(created.id));
+  assert.ok(spawned[0]!.args.includes('--model'));
+  assert.ok(spawned[0]!.args.includes('opus'));
+  assert.ok(spawned[0]!.args.includes('--permission-prompt-tool'));
+  assert.equal(spawned[0]!.cwd, work);
+  assert.equal(written.length, 2, 'initialize handshake and user prompt written');
+
+  const emitter = bridge.observe(created.id);
+  const done = completion(emitter);
+  emitStdout!(JSON.stringify({ type: 'assistant', uuid: 'a1', message: { id: 'm1', role: 'assistant', content: [{ type: 'text', text: '架构分析完成' }], stop_reason: 'end_turn' } }) + '\n');
+  emitStdout!(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: '架构分析完成' }) + '\n');
+  emitClose!(0);
+  assert.equal(get((await done).turn, 'status'), 'completed');
+});
