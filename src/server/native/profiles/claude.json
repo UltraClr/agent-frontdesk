@@ -105,6 +105,15 @@
       "role": "AXGroup",
       "class": "dframe-sidebar"
     },
+    "sidebarToggle": {
+      "role": "AXButton",
+      "keys": "Meta+b",
+      "inside": "sidebar"
+    },
+    "sidebarBody": {
+      "role": "AXGroup",
+      "class": "dframe-sidebar-body"
+    },
     "moreSessions": {
       "role": "AXButton",
       "prefix": "Show ",

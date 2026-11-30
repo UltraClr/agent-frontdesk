@@ -1518,6 +1518,13 @@ test('Claude: a session is told apart from another of the same title by the addr
   assert.match(driver, /let found = byRows\(\) \|\| unfolded\(\)\n\s+if let open = heading\(\), expanded\(open\) \{ press\(open\)/);
   assert.match(windows, /foreach \(string name in FindAll\("sessionSections"\)\.Where\(n => !Expanded\(n\)\)/);
   assert.deepEqual(profile.locators.sessionSections, { roles: ['AXButton', 'AXPopUpButton'], class: 'group/label', inside: 'sidebar' });
+  // A sidebar folded away holds no rows, no New button and no mode switch: opened first, folded again after.
+  assert.deepEqual(profile.locators.sidebarToggle, { role: 'AXButton', keys: 'Meta+b', inside: 'sidebar' });
+  assert.deepEqual(profile.locators.sidebarBody, { role: 'AXGroup', class: 'dframe-sidebar-body' });
+  assert.match(driver, /if args\.first != "chat-status", sidebarFolded\(\), let toggle = find\("sidebarToggle"\) \{\n  press\(toggle\)/);
+  assert.match(driver, /afterExit = \{ if !sidebarFolded\(\), let toggle = find\("sidebarToggle"\) \{ press\(toggle\)/);
+  assert.ok(driver.indexOf('if args.first != "chat-status", sidebarFolded()') < driver.indexOf('if !spaceSpec.isEmpty, let command = args.first {'), 'before the mode is looked at: its switch is in the sidebar');
+  assert.match(driver, /if let last = afterExit \{ afterExit = nil; last\(\) \}/);
   // A side chat open beside the session has a composer and a Send of its own: the ways that go by
   // a name look only inside the session's own panel.
   assert.deepEqual(profile.locators.chatPanel, { role: 'AXGroup', class: 'epitaxy-chat-panel' });

@@ -43,6 +43,8 @@ import ApplicationServices
 // on its new-chat page (`--stay`, answering `stayed`) keeps the mode as well: the answer names the
 // person's own (`previousSpace`) and new-leave puts it back with their conversation.
 var beforeExit: (() -> String?)?
+// Runs after it, whatever the command leaves the desktop on (the sidebar folded again: see "the sidebar").
+var afterExit: (() -> Void)?
 var personSpace = ""
 let startedAt = Date()
 // Round trips to the desktop's process: what a command's time is mostly made of.
@@ -64,6 +66,7 @@ func out(_ input: [String: Any]) -> Never {
   var object = input
   if staying, input["stayed"] as? Bool == true, !personSpace.isEmpty { object["previousSpace"] = personSpace }
   else if let undo = beforeExit { beforeExit = nil; if let problem = undo() { object["restore"] = problem } }
+  if let last = afterExit { afterExit = nil; last() }
   annotate(&object)
   object["ms"] = elapsed(); object["reads"] = reads
   trace("done \(object["ok"] as? Bool == false ? "failed: \(object["code"] ?? "")" : "ok")")
@@ -941,6 +944,22 @@ if args.first == "space" { refresh(); let shown = shownSpace(); out(["ok": true,
 // settings is several commands, and switching modes there and back for each one cost a second or
 // two each way, more with the window off screen. The mode on screen is then the console's, so the
 // person's is the one it was parked from (`--previous-space`).
+// ---- the sidebar, when the person keeps it folded away ----
+// A desktop's sidebar can be folded away (Claude: "Hide sidebar", or a window too narrow for it).
+// The sessions' rows, the new-chat button and the mode switch are then not on the page at all, and
+// a command found no session to act on (measured: "not_found" within 0.2 s, whatever the session).
+// The profile says how to tell: "sidebarToggle", the sidebar's own button, which stays on the page,
+// and "sidebarBody", what only an open sidebar holds. A command that acts opens it first and folds
+// it again when it ends, as the person had it. chat-status moves nothing, so it does not either.
+func sidebarFolded() -> Bool { locators["sidebarToggle"] != nil && locators["sidebarBody"] != nil && find("sidebarBody") == nil && find("sidebarToggle") != nil }
+if args.first != "chat-status", sidebarFolded(), let toggle = find("sidebarToggle") {
+  press(toggle)
+  if until(3, { find("sidebarBody") != nil }) {
+    wait(0.3)
+    trace("sidebar unfolded")
+    afterExit = { if !sidebarFolded(), let toggle = find("sidebarToggle") { press(toggle); until(1.5) { sidebarFolded() }; trace("sidebar folded again") } }
+  }
+}
 if !spaceSpec.isEmpty, let command = args.first {
   let target = wanted["space"] ?? (spaceSpec["home"] as? String ?? "")
   // No switch on screen (an older desktop, a page without it): carry on as before modes existed.
