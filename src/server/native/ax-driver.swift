@@ -508,19 +508,41 @@ func holdsText(_ box: AXUIElement) -> Bool { let own = value(box).trimmingCharac
 // locator) once it is called something else than it was while the box was empty: `fill` notes
 // that name before it writes. Nothing is taken for Send while the name has not changed.
 var slotIdleName: String?
+var slotIdleDisabled = false
+func slotDisabled(_ e: AXUIElement) -> Bool {
+  if let on = attr(e, "AXEnabled") as? Bool, !on { return true }
+  let has = classes(e)
+  return has.contains("cursor-default") && has.contains("opacity-50")
+}
 func sendButton(_ key: String) -> AXUIElement? {
-  if let hit = find(key) { return hit }
-  guard let idle = slotIdleName, let slot = find(setting("sendSlot")), !name(slot).isEmpty, name(slot) != idle else { return nil }
+  if let hit = find(key), !slotDisabled(hit) { return hit }
+  guard let idle = slotIdleName, let slot = find(setting("sendSlot")), !name(slot).isEmpty, !slotDisabled(slot), (name(slot) != idle || slotIdleDisabled) else { return nil }
   return slot
+}
+func filledMatches(_ actual: String, _ expected: String) -> Bool {
+  let left = actual.trimmingCharacters(in: .whitespacesAndNewlines)
+  let right = expected.trimmingCharacters(in: .whitespacesAndNewlines)
+  if left == right { return true }
+  let norm = { (s: String) in
+    s.replacingOccurrences(of: "\r\n", with: "\n")
+      .split(whereSeparator: \.isNewline)
+      .map { $0.trimmingCharacters(in: .whitespaces) }
+      .filter { !$0.isEmpty }
+      .joined(separator: "\n")
+  }
+  return !right.isEmpty && norm(left) == norm(right)
 }
 // An editor accepts one of the two ways depending on its state: take whichever makes the field
 // hold the text and the profile's send button appear.
 func fill(_ field: String, _ text: String, ready: String) -> Bool {
-  if slotIdleName == nil, let box = find(field), !holdsText(box), let slot = find(setting("sendSlot")) { slotIdleName = name(slot) }
+  if slotIdleName == nil, let box = find(field), !holdsText(box), let slot = find(setting("sendSlot")) {
+    slotIdleName = name(slot)
+    slotIdleDisabled = slotDisabled(slot)
+  }
   for method in 0..<4 {
     guard let box = find(field) else { wait(); continue }
     if method % 2 == 0 { setValue(box, text) } else { insert(box, text) }
-    for _ in 0..<4 { wait(0.2); if let box = find(field), value(box).trimmingCharacters(in: .whitespacesAndNewlines) == text.trimmingCharacters(in: .whitespacesAndNewlines), sendButton(ready) != nil { return true } }
+    for _ in 0..<4 { wait(0.2); if let box = find(field), filledMatches(value(box), text), sendButton(ready) != nil { return true } }
   }
   return false
 }
