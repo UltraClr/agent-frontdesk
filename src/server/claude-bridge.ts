@@ -30,6 +30,9 @@ import type {
   SessionGroup, TimeValue, UnifiedTurn as Turn, Usage, UsageWindow, WrapUpCard,
 } from '../shared/contract.js';
 
+// The permission modes the command line takes (claude --help). `default` was its old name for the
+// one that asks; a mode nobody knows is treated the same way, so nothing runs unasked.
+const CLI_MODES = new Set(['acceptEdits', 'auto', 'bypassPermissions', 'manual', 'dontAsk', 'plan']);
 const NO_CLI = '没有找到 Claude Code 命令行。请先打开一次 Claude 桌面版的 Code 标签页，或设置 CLAUDE_BIN。';
 // The command that signs Claude Code in on this machine: the plain one when `claude` is on the
 // PATH, else the copy the desktop app installed, by its full path. That path holds the person's
@@ -79,6 +82,10 @@ export interface SessionMeta extends DesktopSession {
 /** A transcript, parsed once per change. */
 export interface ParsedTranscript {
   file: string; size: number; mtimeMs: number; writtenAt?: number; turns: UnifiedTurn[]; cwd: string; cwds?: string[]; title: string; queue: DesktopQueueItem[]; queuedAt?: number[]; lastStop?: unknown;
+  /** The permission mode the session itself last ran in (its records keep it), so a turn sent from here uses the same one. */
+  permissionMode?: string;
+  /** The model the session itself ran (named by its own assistant records), so the page shows that and not the console's default. */
+  model?: string;
   /** Kept only while the transcript is being written (see ClaudeBridge.parse): its records so far, and how far into the file they reach. */
   tail?: { records: unknown[]; offset: number };
 }
@@ -488,6 +495,8 @@ class ClaudeBridge {
   runs: Map<string, DesktopRun>; starts: Map<string, EngineEvents>;
   // Turns handed to the Claude Code CLI for a session it started (--resume), while they run.
   cliRuns: Map<string, ChildProcessByStdio<Writable, Readable, Readable>>;
+  // Permission requests the CLI asked this console, until the person answers them.
+  cliAsks: Map<string, { child: ChildProcessByStdio<Writable, Readable, Readable>; input: unknown }>;
   auth: AuthState | null; modelCache: { at: number; models: Model[] } | null;
   desktop: ClaudeDesktop;
   // tmpDir: where Claude Code keeps a session's scratchpad and task output: /tmp on macOS (not
@@ -500,7 +509,7 @@ class ClaudeBridge {
     this.projectsDir = path.join(this.claudeDir, 'projects');
     this.bin = bin === null ? null : (bin || findClaudeBin({ home: this.home, appDir: this.appDir, env }));
     this.cache = new Map(); this.metaCache = new Map(); this.repos = new Map();
-    this.runs = new Map(); this.starts = new Map(); this.cliRuns = new Map();
+    this.runs = new Map(); this.starts = new Map(); this.cliRuns = new Map(); this.cliAsks = new Map();
     this.auth = null; this.modelCache = null;
     this.desktop = desktop || new ClaudeDesktop();
   }
@@ -629,7 +638,7 @@ class ClaudeBridge {
     const cwds: string[] = [];
     for (let index = records.length - 1; index >= 0; index--) { const dir = asText(get(records[index], 'cwd') || ''); if (dir && !cwds.includes(dir)) cwds.push(dir); }
     const title = asText(last(record => get(record, 'type') === 'custom-title' && get(record, 'customTitle')) || '');
-    const entry: ParsedTranscript = { file, size: stat.size, mtimeMs: stat.mtimeMs, writtenAt: last(record => Date.parse(String(get(record, 'timestamp'))) || 0) || 0, turns, cwd, cwds, title, queue: desktopQueue(records), queuedAt: queueTimes(records), lastStop: last(record => get(record, 'type') === 'assistant' && !get(record, 'isSidechain') && get(record, 'message', 'stop_reason')) };
+    const entry: ParsedTranscript = { file, size: stat.size, mtimeMs: stat.mtimeMs, writtenAt: last(record => Date.parse(String(get(record, 'timestamp'))) || 0) || 0, turns, cwd, cwds, title, queue: desktopQueue(records), queuedAt: queueTimes(records), lastStop: last(record => get(record, 'type') === 'assistant' && !get(record, 'isSidechain') && get(record, 'message', 'stop_reason')), permissionMode: last<string>(record => { const mode = get(record, 'permissionMode'); return typeof mode === 'string' ? mode : ''; }), model: last<string>(record => { const model = get(record, 'type') === 'assistant' ? get(record, 'message', 'model') : ''; return typeof model === 'string' ? model : ''; }) };
     // Changed since it was last read: its records stay for the next append. Only the transcripts
     // changed most recently keep theirs (HOT_TRANSCRIPTS): records are the bulk of the memory.
     if (cached) {
@@ -716,7 +725,7 @@ class ClaudeBridge {
         title: parsed.title || latest.userPrompt.slice(0, 60) || '新会话',
         updatedAt: new Date(parsed.mtimeMs).toISOString(), cwd, status: running ? 'busy' : 'idle', isDesktopActive: false,
         metadata: {
-          terminal: true, turnStartedAt: Date.parse(String(latest.timestamp)) || 0,
+          terminal: true, model: parsed.model || '', turnStartedAt: Date.parse(String(latest.timestamp)) || 0,
           recentMessages: recentMessages(parsed.turns),
           latestTurn: latest.statusEvidence ? { id: latest.id, status: latest.status, completedAt: latest.completedAt, statusEvidence: latest.statusEvidence } : undefined,
           group: cwd && !this.isScratch(cwd) ? { id: `repo:${this.repoFor(cwd)}`, name: this.repoFor(cwd), cwd } : null,
@@ -755,7 +764,12 @@ class ClaudeBridge {
     if (last && waiting) last.approvals = [awaitingCard(waiting)];
     const settings = this.settingsFor(id);
     return {
-      session: new UnifiedSession({ id, engine: 'claude', title: meta?.title || parsed.title || turns[0]?.userPrompt.slice(0, 60) || '新会话', updatedAt: new Date(meta?.lastActivityAt || parsed.mtimeMs).toISOString(), cwd: meta?.cwd || parsed.cwd, status: running ? 'busy' : 'idle', isDesktopActive: running, metadata: { model: settings.model, desktop: settings, wrapUp: meta?.wrapUp || '', desktopQueue: running ? parsed.queue : [] } }),
+      session: new UnifiedSession({ id, engine: 'claude', title: meta?.title || parsed.title || turns[0]?.userPrompt.slice(0, 60) || '新会话', updatedAt: new Date(meta?.lastActivityAt || parsed.mtimeMs).toISOString(), cwd: meta?.cwd || parsed.cwd, status: running ? 'busy' : 'idle', isDesktopActive: running,
+        // A session the CLI started has no desktop settings to inherit: what it ran with is in its
+        // own records, and that is what the page shows (model, permission mode) — not the console's.
+        metadata: meta
+          ? { model: settings.model, desktop: settings, wrapUp: meta.wrapUp || '', desktopQueue: running ? parsed.queue : [] }
+          : { terminal: true, model: parsed.model || '', desktop: { model: parsed.model, permissionMode: parsed.permissionMode }, desktopQueue: running ? parsed.queue : [] } }),
       turns,
     };
   }
@@ -1117,8 +1131,13 @@ class ClaudeBridge {
       return;
     }
     if (!this.bin) { emitter.emit('error', new Error(NO_CLI)); return; }
+    // The mode the session itself last ran in: a session that asks in its terminal asks here too,
+    // and one that never asks (bypassPermissions) keeps not asking. "default" is not a mode the
+    // command line takes any more; it is the one that prompts.
+    const recorded = parsed?.permissionMode || '';
+    const mode = CLI_MODES.has(recorded) ? recorded : recorded === 'default' ? 'manual' : 'manual';
     let child: ChildProcessByStdio<Writable, Readable, Readable>;
-    try { child = this.spawnCli(['--resume', id], parsed?.cwd); } catch (err) { emitter.emit('error', new Error(messageOf(err))); return; }
+    try { child = this.spawnCli(['--resume', id, '--permission-mode', mode, '--permission-prompt-tool', 'stdio'], parsed?.cwd); } catch (err) { emitter.emit('error', new Error(messageOf(err))); return; }
     this.cliRuns.set(id, child);
     const run: StreamRun = { emitter, interrupted: false, lastMessage: null, plan: null };
     const handle = createStreamHandler(id, run);
@@ -1128,6 +1147,7 @@ class ClaudeBridge {
       settled = true; run.finished = true;
       emitter.emit('completed', { turn: { status, error } });
     };
+    const reply = (body: unknown) => { try { child.stdin.write(`${JSON.stringify(body)}\n`); } catch { /* it has gone */ } };
     child.stdout.on('data', (chunk: Buffer | string) => {
       buffer += String(chunk);
       let index: number;
@@ -1136,24 +1156,50 @@ class ClaudeBridge {
         if (!line.trim()) continue;
         let message: unknown;
         try { message = parseJson(line); } catch { continue; }
+        // The CLI asks the host — this console — before a tool it does not already allow: the same
+        // question the desktop app puts in its own window, answered from the transcript's card.
+        if (get(message, 'type') === 'control_request') {
+          const requestId = asText(get(message, 'request_id')), request = get(message, 'request') || {};
+          if (asText(get(request, 'subtype')) === 'can_use_tool') {
+            const askId = requestId || `tool-${asText(get(request, 'tool_use_id'))}`;
+            this.cliAsks.set(askId, { child, input: get(request, 'input') || {} });
+            emitter.emit('approval', {
+              id: askId,
+              title: `允许 Claude 使用 ${asText(get(request, 'tool_name')) || '工具'}？`,
+              detail: asText(get(request, 'description')) || JSON.stringify(get(request, 'input') || {}).slice(0, 400),
+              decisions: ['accept', 'decline'],
+            });
+          } else {
+            // A request this console does not know: answered empty so the CLI is not left waiting.
+            reply({ type: 'control_response', response: { subtype: 'success', request_id: requestId, response: {} } });
+          }
+          continue;
+        }
         try { handle(message); } catch { /* one record the console does not understand */ }
         // The CLI's own last word on the turn (createStreamHandler has just reported it).
-        if (get(message, 'type') === 'result') settled = true;
+        if (get(message, 'type') === 'result') { settled = true; try { child.stdin.end(); } catch { /* gone */ } }
       }
     });
     child.stderr.on('data', () => {});
-    child.on('error', err => { this.cliRuns.delete(id); settle('failed', { message: `没能启动 Claude Code：${messageOf(err)}` }); });
+    child.on('error', err => { this.cliRuns.delete(id); this.dropAsks(child); settle('failed', { message: `没能启动 Claude Code：${messageOf(err)}` }); });
     child.on('close', code => {
-      this.cliRuns.delete(id);
+      this.cliRuns.delete(id); this.dropAsks(child);
       if (settled) return;
       settle(run.interrupted ? 'interrupted' : code === 0 ? 'completed' : 'failed',
         code === 0 || run.interrupted ? undefined : { message: `Claude Code 退出码 ${code}` });
     });
-    // The prompt, in the shape the CLI's stream-json input expects; then the stream is closed so it runs it.
+    // The handshake that makes this console the host the command line asks (docs: the agent SDK's
+    // control protocol). Without it a permission prompt is denied in silence instead of asked.
+    reply({ type: 'control_request', request_id: `init-${id}`, request: { subtype: 'initialize', protocolVersion: '1.0', features: [] } });
+    // The prompt, in the shape the CLI's stream-json input expects. stdin stays open: the answer to
+    // a permission request is written back on the same pipe.
     const message = withAttachments(input.prompt, input.attachments, 'mention');
     child.stdin.on('error', () => {});
-    child.stdin.write(`${JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: message }] } })}\n`);
-    child.stdin.end();
+    reply({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: message }] } });
+  }
+
+  private dropAsks(child: ChildProcessByStdio<Writable, Readable, Readable>): void {
+    for (const [askId, ask] of [...this.cliAsks]) if (ask.child === child) this.cliAsks.delete(askId);
   }
 
   // The desktop runs the turn; follow it in the transcript it writes, from where it ended.
@@ -1330,6 +1376,17 @@ class ClaudeBridge {
   // The person's pick on a question card: pressed on the desktop's own card (option, then Submit;
   // Skip for "decline"), so the desktop answers Claude. The session's record confirms it.
   async decide(askId: string, decision: string): Promise<void> {
+    // A tool the CLI asked this console about, answered back on the same pipe it asked on.
+    const cli = this.cliAsks.get(askId);
+    if (cli) {
+      this.cliAsks.delete(askId);
+      const allow = decision === 'accept' || decision === 'allow' || decision === 'option:allow';
+      try {
+        cli.child.stdin.write(`${JSON.stringify({ type: 'control_response', response: { subtype: 'success', request_id: askId,
+          response: allow ? { behavior: 'allow', updatedInput: cli.input } : { behavior: 'deny', message: '在工作台里拒绝了这次工具调用' } } })}\n`);
+      } catch { /* the turn has gone */ }
+      return;
+    }
     const found = [...this.runs].find(([, item]) => item.asks?.has(askId));
     const [id, run] = found || [];
     const questions = run?.asks?.get(askId);

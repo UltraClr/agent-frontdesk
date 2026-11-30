@@ -1743,3 +1743,28 @@ test('a session the CLI started in a terminal is listed from its transcript, and
   });
   assert.match(refusal, /正在终端里执行/);
 });
+
+test('a tool the CLI asks about is answered back on the same pipe', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-home-'));
+  const bridge = new ClaudeBridge({ home, desktopHome: macDesktopHome(home), env: {}, bin: null, desktop: fake<ClaudeDesktop>({}) });
+  const written: string[] = [];
+  const child = { stdin: { write: (value: string) => { written.push(value); return true; }, on: () => {}, end: () => {} } };
+  // What sendViaCli records when the command line asks (control request `can_use_tool`).
+  (bridge as unknown as { cliAsks: Map<string, unknown> }).cliAsks.set('ask-1', { child, input: { file_path: '/tmp/x.txt' } });
+  await bridge.decide('ask-1', 'accept');
+  assert.equal(written.length, 1);
+  const allowed = JSON.parse(written[0] as string);
+  assert.equal(allowed.type, 'control_response');
+  assert.equal(allowed.response.request_id, 'ask-1');
+  assert.equal(allowed.response.response.behavior, 'allow');
+  assert.deepEqual(allowed.response.response.updatedInput, { file_path: '/tmp/x.txt' });
+
+  (bridge as unknown as { cliAsks: Map<string, unknown> }).cliAsks.set('ask-2', { child, input: {} });
+  await bridge.decide('ask-2', 'decline');
+  const denied = JSON.parse(written[1] as string);
+  assert.equal(denied.response.response.behavior, 'deny');
+  assert.match(denied.response.response.message, /拒绝/);
+  // An answer for a card that is gone is refused, as it is for the desktop's own cards.
+  await assert.rejects(bridge.decide('ask-2', 'accept'), /已经回答过/);
+  assert.equal(written.length, 2);
+});

@@ -601,10 +601,13 @@ function renderHeader() {
 function renderModels() {
   const current = $('model').value;
   const models = state.models[state.engine] || [];
-  $('model').innerHTML = `<option value="">${t('桌面端默认模型')}</option>${models.map(model => `<option value="${escape(model.id)}" data-hint="${escape(model.hint || '')}" data-description="${escape(model.description || '')}">${escape(model.name)}</option>`).join('')}`;
+  // A session started by the CLI runs with the model in its own settings: the console does not pick
+  // it for that session, and says so instead of offering a choice that would do nothing.
+  const terminal = !!state.session?.metadata?.terminal;
+  $('model').innerHTML = `<option value="">${t(terminal ? '沿用终端会话的模型' : '桌面端默认模型')}</option>${models.map(model => `<option value="${escape(model.id)}" data-hint="${escape(model.hint || '')}" data-description="${escape(model.description || '')}">${escape(model.name)}</option>`).join('')}`;
   if (models.some(model => model.id === current)) $('model').value = current;
-  $('model').disabled = !models.length || !capsOf().models;
-  $('model').title = models.length ? t('选择下一次任务的模型') : t('使用引擎自身的默认模型');
+  $('model').disabled = terminal || !models.length || !capsOf().models;
+  $('model').title = terminal ? t('终端会话的模型由命令行自己的设置决定') : models.length ? t('选择下一次任务的模型') : t('使用引擎自身的默认模型');
   renderEffort(); renderPermissions();
 }
 // Permission modes the engine declares (plugin `permissionModes`); "" keeps the desktop's setting.
@@ -613,8 +616,12 @@ function renderPermissions() {
   $('permission').dataset.mode = capsOf().permissions === false ? 'off' : 'on';
   const previous = $('permission').value;
   $('permission').hidden = !modes.length;
-  $('permission').innerHTML = modes.length ? `<option value="">${t('桌面端设置')}</option>${modes.map(mode => `<option value="${escape(mode.id)}" data-description="${escape(say(mode.description || ''))}">${escape(mode.label)}</option>`).join('')}` : '';
+  // A terminal session runs with the permission mode in its own records; the console does not
+  // change it there, so it says so and leaves the menu alone.
+  const terminal = !!state.session?.metadata?.terminal;
+  $('permission').innerHTML = modes.length ? `<option value="">${t(terminal ? '沿用终端会话的权限模式' : '桌面端设置')}</option>${modes.map(mode => `<option value="${escape(mode.id)}" data-description="${escape(say(mode.description || ''))}">${escape(mode.label)}</option>`).join('')}` : '';
   $('permission').value = modes.some(mode => mode.id === previous) ? previous : '';
+  $('permission').disabled = terminal;
 }
 function renderEffort() {
   const model = (state.models[state.engine] || []).find(model => model.id === $('model').value);
@@ -661,7 +668,8 @@ function renderControls() {
   const source = state.dictation?.label || voice.label;
   $('dictate').title = dictating ? t('结束语音输入') : voice.label ? `${t('语音输入 ·')} ${voice.label}` : `${t('语音输入不可用：')}${voice.why}`;
   $('prompt').disabled = (!!blocked && !setupDraft) || state.loading || !state.ready || state.creating;
-  $('model').disabled = !!blocked || !(state.models[state.engine] || []).length || !capsOf().models;
+  // A terminal session runs with the model in its own settings: not pickable here.
+  $('model').disabled = !!blocked || !!state.session?.metadata?.terminal || !(state.models[state.engine] || []).length || !capsOf().models;
   // No models to pick from: say why where the engine's usage says (Claude: its CLI is not signed in).
   const why = (state.models[state.engine] || []).length ? '' : state.usage[state.engine]?.reason || '';
   if (why) $('model').title = say(why);
@@ -940,6 +948,7 @@ async function selectSession(id: string, { engineId = state.engine, route = true
     const history = await request<SessionHistoryResponse>(sessionUrl(engineId, id), { signal: controller.signal });
     if (view !== state.view) return;
     state.session = history.session;
+    renderModels();
     // Messages read from the desktop's own window (a cloud chat mode): say a partial read plainly.
     const page = history.session?.metadata?.readFromDesktop;
     if (typeof page === 'object' && page.total) notify(t('长对话只从桌面版读到了 {read} / {total} 条消息', { read: page.read, total: page.total }));
@@ -1185,7 +1194,7 @@ async function copy(text: string, button?: HTMLElement | null): Promise<void> {
 }
 function showInfo() {
   const session = state.session;
-  $('info-content').innerHTML = session ? `<dl><dt>${t('引擎')}</dt><dd>${escape(engine()?.label)}</dd><dt>${t('会话 ID')}</dt><dd>${escape(session.id)}</dd><dt>${t('工作目录')}</dt><dd>${escape(session.cwd || t('由桌面端管理'))}</dd><dt>${t('模型')}</dt><dd>${escape(session.metadata?.modelId || session.metadata?.model || t('桌面端默认模型'))}</dd>${session.metadata?.desktop?.model ? `<dt>${t('Web 端沿用的桌面设置')}</dt><dd>${escape([session.metadata.desktop.model, session.metadata.desktop.effort && `${t('推理')} ${session.metadata.desktop.effort}`, session.metadata.desktop.permissionMode && `${t('权限')} ${session.metadata.desktop.permissionMode}`].filter(Boolean).join(' · '))}${session.metadata.desktop.inherited ? t('（取自最近使用的桌面会话）') : ''}</dd>` : ''}<dt>${t('桌面端')}</dt><dd>${session.isDesktopActive ? t('活跃') : t('历史会话')}</dd></dl>` : ("<p>" + t('选择会话后查看工作目录与模型信息') + "</p>");
+  $('info-content').innerHTML = session ? `<dl><dt>${t('引擎')}</dt><dd>${escape(engine()?.label)}</dd><dt>${t('会话 ID')}</dt><dd>${escape(session.id)}</dd><dt>${t('工作目录')}</dt><dd>${escape(session.cwd || t('由桌面端管理'))}</dd><dt>${t('模型')}</dt><dd>${escape(session.metadata?.modelId || session.metadata?.model || t('桌面端默认模型'))}</dd>${session.metadata?.desktop?.model ? `<dt>${t(session.metadata?.terminal ? '终端会话的设置' : 'Web 端沿用的桌面设置')}</dt><dd>${escape([session.metadata.desktop.model, session.metadata.desktop.effort && `${t('推理')} ${session.metadata.desktop.effort}`, session.metadata.desktop.permissionMode && `${t('权限')} ${session.metadata.desktop.permissionMode}`].filter(Boolean).join(' · '))}${session.metadata.desktop.inherited ? t('（取自最近使用的桌面会话）') : ''}</dd>` : ''}<dt>${t(session.metadata?.terminal ? '启动方式' : '桌面端')}</dt><dd>${session.metadata?.terminal ? t('终端里的命令行') : session.isDesktopActive ? t('活跃') : t('历史会话')}</dd></dl>` : ("<p>" + t('选择会话后查看工作目录与模型信息') + "</p>");
   $('info-dialog').showModal();
 }
 const coordinatorUrl = (id: string) => `/api/coordinator/${encodeURIComponent(id)}`;
