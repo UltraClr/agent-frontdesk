@@ -12,7 +12,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import readline from 'node:readline';
 import { execFile, execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import EventEmitter from 'node:events';
@@ -20,7 +19,7 @@ import { UnifiedSession, UnifiedTurn, UnifiedStep, EngineEvents, assignPhases } 
 import { questionCard } from './core/presentation.js';
 import { withAttachments } from './core/attachments.js';
 import { loadConfig, winSpawnArgs } from './config.js';
-import { tailJsonl } from './services/jsonl-tail.js';
+import { linesOf, tailJsonl } from './services/jsonl-tail.js';
 import { readSqlite } from './services/sqlite-reader.js';
 import { DesktopAutomation, type HelperResult } from './core/desktop-automation.js';
 import { promptStarts } from '../shared/turn-match.js';
@@ -538,7 +537,7 @@ class AntigravityBridge extends EventEmitter {
   }
 
   async parseTranscript(file: string): Promise<ParsedHistory> {
-    const lines = readline.createInterface({ input: fs.createReadStream(file), crlfDelay: Infinity });
+    const lines = linesOf(fs.createReadStream(file));
     const records = (async function* () { for await (const line of lines) { if (!line.trim()) continue; try { yield parseJson(line); } catch {} } })();
     return this.parseRecords(records, path.basename(path.resolve(file, '../../..')));
   }
@@ -1061,7 +1060,10 @@ class AntigravityBridge extends EventEmitter {
     if (model) args.push(`--model=${(await this.getModels()).find(item => item.id === model)?.['agentId'] || model}`);
     args.push(String(this.buildAgyPrompt(prompt, attachments)));
     const { data, stdout } = await this.agentapi(args);
-    const id = asText(get(data, 'response', 'conversationId') || get(data, 'conversationId') || stdout.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i)?.[0] || '');
+    // The id is the one agentapi names as the conversation's. Its answer also repeats the prompt,
+    // which can hold other ids (an attached file's stored name is one), so no id is guessed from the text.
+    const id = asText(get(data, 'response', 'newConversation', 'conversationId') || get(data, 'response', 'conversationId') || get(data, 'conversationId')
+      || stdout.match(/"conversationId"\s*:\s*"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"/i)?.[1] || '');
     if (!id) throw new Error('Antigravity 未返回会话 ID');
     this.ownIds.add(id);
     return { id, engine: 'antigravity', started: true };

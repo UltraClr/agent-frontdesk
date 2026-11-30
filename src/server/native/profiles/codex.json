@@ -168,13 +168,29 @@
         "index": 1
       }
     ],
+    "composerActionBar": {
+      "role": "AXGroup",
+      "class": "bg-background-composer-action-bar"
+    },
     "projectChooser": [
       {
-        "roles": ["AXPopUpButton", "AXButton"],
+        "role": "AXPopUpButton",
+        "class": "ComposerFooterDropdown-*",
+        "inside": "composerActionBar",
+        "index": -1
+      },
+      {
+        "roles": [
+          "AXPopUpButton",
+          "AXButton"
+        ],
         "name": "Choose project"
       },
       {
-        "roles": ["AXPopUpButton", "AXButton"],
+        "roles": [
+          "AXPopUpButton",
+          "AXButton"
+        ],
         "name": "选择项目"
       }
     ],

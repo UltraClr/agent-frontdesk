@@ -1,7 +1,8 @@
 import { test, type TestContext } from 'node:test';
 import { EngineEvents } from '../src/server/types.js';
 import { at, dig, fake, must, noRuns, required } from './support.js';
-import { errorField, get } from '../src/shared/guards.js';
+import { errorField, get, list } from '../src/shared/guards.js';
+import { linesOf } from '../src/server/services/jsonl-tail.js';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import type { CodexDesktopIpc, LiveThread } from '../src/server/codex-desktop.js';
 import type { DesktopAutomation } from '../src/server/core/desktop-automation.js';
@@ -47,6 +48,34 @@ function fakeCodex({ model = 'gpt-a', effort = 'medium' } = {}) {
   return { bridge, calls, thread, take };
 }
 const settle = (emitter: EngineEvents) => new Promise<EngineCompleted>((resolve, reject) => { emitter.once('completed', resolve); emitter.once('error', reject); });
+
+test('Codex: a thread kept in pages is read a page at a time, oldest turn first, and reads as any other', async () => {
+  const { bridge, calls, thread } = fakeCodex();
+  const turn = (id: string, said: string) => ({ id, status: 'completed', items: [{ id: `${id}u`, type: 'userMessage', content: [{ type: 'text', text: said }] }, { id: `${id}a`, type: 'agentMessage', text: `re: ${said}` }] });
+  const pages: Record<string, { data: unknown[]; nextCursor: string | null }> = { first: { data: [turn('t1', 'one'), turn('t2', 'two')], nextCursor: 'c2' }, c2: { data: [turn('t3', 'three')], nextCursor: null } };
+  bridge.send = async (method, params) => {
+    calls.push([method, params]);
+    // A build that refuses the whole history of a paginated thread.
+    if (method === 'thread/read') { if (get(params, 'includeTurns')) throw new Error('paginated threads do not support thread/read(includeTurns=true)'); return { result: { thread: { ...thread, historyMode: 'paginated', turns: [] } } }; }
+    if (method === 'thread/turns/list') return { result: pages[String(get(params, 'cursor') ?? 'first')] };
+    return { result: {} };
+  };
+  const history = await bridge.getThread('th');
+  assert.deepEqual(history.turns.map(each => [each.id, each.userPrompt, each.assistantReply]), [['t1', 'one', 're: one'], ['t2', 'two', 're: two'], ['t3', 'three', 're: three']]);
+  assert.deepEqual(calls.filter(([method]) => method === 'thread/turns/list').map(([, params]) => params), [
+    { threadId: 'th', cursor: null, sortDirection: 'asc', itemsView: 'full' }, { threadId: 'th', cursor: 'c2', sortDirection: 'asc', itemsView: 'full' }]);
+  assert.ok(calls.every(([method, params]) => method !== 'thread/read' || get(params, 'includeTurns') === false), 'the whole history is never asked of a paginated thread');
+  // What a send reads before queuing goes the same way.
+  assert.deepEqual(list(get(await bridge.readThread('th', true), 'turns')).map(each => get(each, 'id')), ['t1', 't2', 't3']);
+});
+
+test('lines of a stream are split at newlines only: a record holding U+2028 stays whole, across chunks and code points', async () => {
+  const record = JSON.stringify({ id: 1, text: `a\u2028b\u2029c 中` }), bytes = Buffer.from(`${record}\r\n{"id":2}\n{"id":3}`);
+  assert.ok(record.includes(String.fromCharCode(0x2028)), 'the separator is in the record unescaped');
+  const chunks = async function* () { for (let at = 0; at < bytes.length; at += 5) yield bytes.subarray(at, at + 5); };
+  const lines: string[] = []; for await (const line of linesOf(chunks())) lines.push(line);
+  assert.deepEqual(lines, [record, '{"id":2}', '{"id":3}']);
+});
 
 test('Codex: a message to a chat is queued for the desktop and the desktop is woken; the console never runs the turn', async () => {
   const { bridge, calls, take } = fakeCodex();
@@ -700,6 +729,15 @@ test('Antigravity starts a new chat in a folder through the language server, and
   assert.deepEqual(at(calls, 0).body, { source: 'CORTEX_TRAJECTORY_SOURCE_CASCADE_CLIENT', trajectoryType: 'CORTEX_TRAJECTORY_TYPE_CASCADE', workspaceUris: [__node_url.pathToFileURL(dir).href], config: { plannerConfig: { requestedModel: { model: 'MODEL_A' } } } });
   assert.deepEqual([at(calls, 1).method, dig(at(calls, 1).body, 'cascadeId'), dig(at(calls, 1).body, 'items', 0, 'text'), dig(at(calls, 1).body, 'cascadeConfig', 'plannerConfig', 'requestedModel', 'model')], ['SendUserCascadeMessage', 'new1', 'hello', 'MODEL_A']);
   await assert.rejects(bridge.newConversation({ prompt: 'x', cwd: path.join(dir, 'missing') }), /文件夹不存在/);
+  // Without a folder agentapi makes the chat. Its answer repeats the prompt, and an attached
+  // file's stored name in it is an id too: the chat's id is the one agentapi names, not the first seen.
+  const upload = '/uploads/12fa021a-d5d6-4f03-82a5-a3bcf8f224c6.png', made = '8df58e0a-0a53-45cc-b078-1896361480b0';
+  const sent: string[][] = [];
+  bridge.agentapi = async args => { sent.push(args); const data = { response: { newConversation: { prompt: at(args, -1), conversationId: made } } }; return { data, stdout: JSON.stringify(data, null, 2) }; };
+  assert.equal((await bridge.newConversation({ prompt: 'look', attachments: [{ filename: path.basename(upload), path: upload, originalname: 'shot.png', mimetype: 'image/png', url: upload }] })).id, made);
+  assert.match(at(at(sent, 0), -1), /12fa021a/);
+  bridge.agentapi = async args => ({ data: null, stdout: `sent ${at(args, -1)}` });
+  await assert.rejects(bridge.newConversation({ prompt: `see ${upload}` }), /未返回会话 ID/);
   // Pictures live in the conversation's own upload folder; anything else is only counted.
   const uploads = path.join(dir, 'brain', 'c9', '.user_uploaded'), logs = path.join(dir, 'brain', 'c9', '.system_generated', 'logs');
   fs.mkdirSync(uploads, { recursive: true }); fs.mkdirSync(logs, { recursive: true });
@@ -941,4 +979,18 @@ test('system notices injected into a trajectory are not how a turn ends', async 
   steps.splice(2, 1, agyStep('PLANNER_RESPONSE', 'DONE', { plannerResponse: { response: 'done' } }));
   assert.deepEqual(await bridge.turnOutcome('c1', row), { status: 'completed' });
   bridge.dispose(); fs.rmSync(dir, { recursive: true });
+});
+
+test('a Codex directive is read by one parser, whatever its name', async () => {
+  Reflect.set(globalThis, 'window', Reflect.get(globalThis, 'window') || {});
+  const { directiveAt } = await import('../src/client/js/renderers.js');
+  const { previewText } = await import('../src/client/js/message-inbox.js');
+  assert.deepEqual(directiveAt(':codex-file-citation{path="/Users/me/My Docs/讲义 12.pdf" purpose="source"} and more'), { raw: ':codex-file-citation{path="/Users/me/My Docs/讲义 12.pdf" purpose="source"}', level: 1, name: 'codex-file-citation', label: '', attributes: { path: '/Users/me/My Docs/讲义 12.pdf', purpose: 'source' } });
+  // A quoted value may hold a brace, an escaped quote or an entity; a bare key reads as "true".
+  assert.deepEqual(directiveAt('::code-comment{title="[P2] Off-by-one" body="say \\"hi\\" to {x} &amp; y" file=\'/a/b.ts\' start=10 urgent}')?.attributes, { title: '[P2] Off-by-one', body: 'say "hi" to {x} & y', file: '/a/b.ts', start: '10', urgent: 'true' });
+  assert.equal(directiveAt('::some-directive-of-next-year{id="1"}')?.name, 'some-directive-of-next-year');
+  assert.equal(directiveAt(':::writing{variant="email"}')?.level, 3);
+  // Not directives: a ratio, C++ and an object literal.
+  for (const text of [':smile:', ':b{x = y + 1; z}', 'std::vector{1, 2}', ':name{"just a string"}']) assert.equal(directiveAt(text), null, text);
+  assert.equal(previewText('主要考下半学期。 :codex-file-citation{path="/Users/me/final.pdf" purpose="source"}\n\n::git-commit{cwd="/a"}\n见 【src/a.ts†L3-L9】 和 std::vector{1}'), '主要考下半学期。 见 和 std::vector{1}');
 });
