@@ -379,7 +379,9 @@ const EN: Record<string, string> = {
   '读工作台的接入手册': 'Read the Frontdesk guide', '选好进桌面版的通道': 'Pick how messages reach its desktop app', '分阶段接数据、补能力': 'Connect its data, one capability at a time', '真实走一遍后交付': 'Try it for real, then ship',
   '提示词': 'Prompt', '复制手册路径': 'Copy guide path', '复制提示词': 'Copy prompt', '已选中，按 ⌘C 复制': 'Selected. Press ⌘C to copy.', '已选中，按 Ctrl+C 复制': 'Selected. Press Ctrl+C to copy.', '已复制路径': 'Path copied', '手册位置：': 'Guide: ', '工作台项目目录': 'Frontdesk project folder',
   // The health panel (src/client/js/health.ts): what the page draws, and the park issues it names.
-  '引擎体检': 'Engine health', '重新检测': 'Check again', '正在检查每个引擎…': 'Checking each engine…', '正常': 'Healthy',
+  '引擎体检': 'Engine health', '终端': 'Terminal', '终端里启动的会话': 'Started in a terminal',
+  '这个会话刚从这里发出过一条消息，还在跑': 'A message from here is still running in this session',
+  '这个会话正在终端里执行，等工作台看到这一轮结束再发': 'This session is running in a terminal. Send again once the console sees that turn end', '重新检测': 'Check again', '正在检查每个引擎…': 'Checking each engine…', '正常': 'Healthy',
   '可用，但有隐患': 'Works, with a risk', '已连接': 'Connected', '界面与配置全部对得上': 'Every control matches its profile',
   '这些控件只能按名字或位置找到：{controls}': 'These controls are found only by name or place now: {controls}',
   '上次操作后：{issues}': 'After the last action: {issues}', '上次操作：{command}': 'Last action: {command}',

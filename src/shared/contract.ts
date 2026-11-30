@@ -160,6 +160,12 @@ export interface SessionMetadata {
   readFromDesktop?: { read: number; total: number } | true;
   /** Frontdesk's role for this native session, independent of its desktop title. */
   frontdeskRole?: FrontdeskSessionRole;
+  /**
+   * Started by the engine's own command line in a terminal, not by a desktop window. The console
+   * reads it like any other session; what runs it is that terminal, so what can be done to it is
+   * decided by the engine, not by the page.
+   */
+  terminal?: boolean;
   /** Engine-specific extras the page does not read. Values stay unknown on purpose. */
   [extra: string]: unknown;
 }

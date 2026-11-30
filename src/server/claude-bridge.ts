@@ -88,6 +88,8 @@ export interface StreamRun {
   planStep?: { id: string; name: string; input: unknown };
   /** Questions Claude asked (AskUserQuestion), by tool-use id, until answered. */
   asks?: Map<string, unknown[]>;
+  /** The turn has already been reported as finished. */
+  finished?: boolean;
 }
 /** A turn the desktop runs for a message from here, followed in its transcript. */
 export interface DesktopRun extends StreamRun {
@@ -484,6 +486,8 @@ class ClaudeBridge {
   home: string; claudeDir: string; appDir: string; indexDir: string; projectsDir: string; tmpDir: string; bin: string | null;
   cache: Map<string, ParsedTranscript>; hot: string[] = []; metaCache: Map<string, { mtimeMs: number; meta: SessionMeta }>; repos: Map<string, string>;
   runs: Map<string, DesktopRun>; starts: Map<string, EngineEvents>;
+  // Turns handed to the Claude Code CLI for a session it started (--resume), while they run.
+  cliRuns: Map<string, ChildProcessByStdio<Writable, Readable, Readable>>;
   auth: AuthState | null; modelCache: { at: number; models: Model[] } | null;
   desktop: ClaudeDesktop;
   // tmpDir: where Claude Code keeps a session's scratchpad and task output: /tmp on macOS (not
@@ -496,7 +500,7 @@ class ClaudeBridge {
     this.projectsDir = path.join(this.claudeDir, 'projects');
     this.bin = bin === null ? null : (bin || findClaudeBin({ home: this.home, appDir: this.appDir, env }));
     this.cache = new Map(); this.metaCache = new Map(); this.repos = new Map();
-    this.runs = new Map(); this.starts = new Map();
+    this.runs = new Map(); this.starts = new Map(); this.cliRuns = new Map();
     this.auth = null; this.modelCache = null;
     this.desktop = desktop || new ClaudeDesktop();
   }
@@ -700,7 +704,44 @@ class ClaudeBridge {
         },
       }));
     }
+    // Sessions the Claude Code CLI started in a terminal are in the same folder of transcripts and in
+    // no desktop index: the desktop has never opened them, so without this they are invisible here.
+    const known = new Set(sessions.map(item => item.id));
+    for (const id of this.terminalFiles().keys()) {
+      if (known.has(id)) continue;
+      const parsed = this.parse(id), latest = parsed?.turns.at(-1);
+      if (!parsed || !latest) continue;
+      const cwd = parsed.cwd || '', running = sessionRunning(null, parsed);
+      sessions.push(new UnifiedSession({ id, engine: 'claude',
+        title: parsed.title || latest.userPrompt.slice(0, 60) || '新会话',
+        updatedAt: new Date(parsed.mtimeMs).toISOString(), cwd, status: running ? 'busy' : 'idle', isDesktopActive: false,
+        metadata: {
+          terminal: true, turnStartedAt: Date.parse(String(latest.timestamp)) || 0,
+          recentMessages: recentMessages(parsed.turns),
+          latestTurn: latest.statusEvidence ? { id: latest.id, status: latest.status, completedAt: latest.completedAt, statusEvidence: latest.statusEvidence } : undefined,
+          group: cwd && !this.isScratch(cwd) ? { id: `repo:${this.repoFor(cwd)}`, name: this.repoFor(cwd), cwd } : null,
+        } }));
+    }
     return sessions.sort((a, b) => Date.parse(String(b.updatedAt)) - Date.parse(String(a.updatedAt)));
+  }
+
+  // Every transcript the CLI and the desktop wrote, by session id (the two share ~/.claude/projects).
+  private terminalCache?: { until: number; files: Map<string, string> };
+  private terminalFiles(): Map<string, string> {
+    if (this.terminalCache && this.terminalCache.until > Date.now()) return this.terminalCache.files;
+    const files = new Map<string, string>();
+    try {
+      for (const dir of fs.readdirSync(this.projectsDir, { withFileTypes: true })) {
+        if (!dir.isDirectory()) continue;
+        const full = path.join(this.projectsDir, dir.name);
+        for (const file of fs.readdirSync(full, { withFileTypes: true })) {
+          if (!file.isFile() || !file.name.endsWith('.jsonl')) continue;
+          files.set(file.name.slice(0, -6), path.join(full, file.name));
+        }
+      }
+    } catch { /* no Claude Code on this machine yet */ }
+    this.terminalCache = { until: Date.now() + 8000, files };
+    return files;
   }
 
   read(id: string): History {
@@ -847,7 +888,9 @@ class ClaudeBridge {
     const results = await this.control(['get_usage']);
     return usageOf(results['get_usage']);
   }
-  async sendBlockedReason(_id?: string | null): Promise<string | undefined> {
+  async sendBlockedReason(id?: string | null): Promise<string | undefined> {
+    // A session the CLI started is resumed by the CLI itself: the desktop need not be running.
+    if (id && this.isTerminal(id)) return this.bin ? '' : NO_CLI;
     const state = await this.desktop.check();
     return state.available ? '' : state.reason;
   }
@@ -1049,6 +1092,7 @@ class ClaudeBridge {
   sendMessage(id: string, input: Partial<SendInput> = {}): EngineEvents {
     const emitter = new EngineEvents();
     queueMicrotask(async () => {
+      if (this.isTerminal(id)) { this.sendViaCli(id, input, emitter); return; }
       let route: Route;
       try { route = await this.route(id); } catch (err) { route = { error: messageOf(err) }; }
       if ('error' in route) { emitter.emit('error', new Error(route.error)); return; }
@@ -1056,6 +1100,62 @@ class ClaudeBridge {
     });
     return emitter;
   }
+  // A session the Claude Code CLI started in a terminal has no desktop window to drive: its message
+  // goes to the CLI itself, resuming the same session, so the transcript gains the turn in place and
+  // that CLI process is the one writer. `--resume` keeps the session id, the context and the history.
+  private isTerminal(id: string): boolean { return !this.metaFor(id) && !!this.transcriptPath(id); }
+
+  private sendViaCli(id: string, input: Partial<SendInput>, emitter: EngineEvents): void {
+    const live = this.cliRuns.get(id);
+    if (live) { emitter.emit('error', new Error('这个会话刚从这里发出过一条消息，还在跑')); return; }
+    const parsed = this.parse(id), latest = parsed?.turns.at(-1);
+    // A turn that ended mid-step (its last record is a tool call) and was written a moment ago is
+    // running somewhere: resuming it here would put two writers on one transcript.
+    if (parsed && !latest?.statusEvidence && parsed.lastStop === 'tool_use'
+      && Date.now() - (parsed.writtenAt || parsed.mtimeMs) < 60_000) {
+      emitter.emit('error', new Error('这个会话正在终端里执行，等工作台看到这一轮结束再发'));
+      return;
+    }
+    if (!this.bin) { emitter.emit('error', new Error(NO_CLI)); return; }
+    let child: ChildProcessByStdio<Writable, Readable, Readable>;
+    try { child = this.spawnCli(['--resume', id], parsed?.cwd); } catch (err) { emitter.emit('error', new Error(messageOf(err))); return; }
+    this.cliRuns.set(id, child);
+    const run: StreamRun = { emitter, interrupted: false, lastMessage: null, plan: null };
+    const handle = createStreamHandler(id, run);
+    let settled = false, buffer = '';
+    const settle = (status: string, error?: { message: string }) => {
+      if (settled) return;
+      settled = true; run.finished = true;
+      emitter.emit('completed', { turn: { status, error } });
+    };
+    child.stdout.on('data', (chunk: Buffer | string) => {
+      buffer += String(chunk);
+      let index: number;
+      while ((index = buffer.indexOf('\n')) >= 0) {
+        const line = buffer.slice(0, index); buffer = buffer.slice(index + 1);
+        if (!line.trim()) continue;
+        let message: unknown;
+        try { message = parseJson(line); } catch { continue; }
+        try { handle(message); } catch { /* one record the console does not understand */ }
+        // The CLI's own last word on the turn (createStreamHandler has just reported it).
+        if (get(message, 'type') === 'result') settled = true;
+      }
+    });
+    child.stderr.on('data', () => {});
+    child.on('error', err => { this.cliRuns.delete(id); settle('failed', { message: `没能启动 Claude Code：${messageOf(err)}` }); });
+    child.on('close', code => {
+      this.cliRuns.delete(id);
+      if (settled) return;
+      settle(run.interrupted ? 'interrupted' : code === 0 ? 'completed' : 'failed',
+        code === 0 || run.interrupted ? undefined : { message: `Claude Code 退出码 ${code}` });
+    });
+    // The prompt, in the shape the CLI's stream-json input expects; then the stream is closed so it runs it.
+    const message = withAttachments(input.prompt, input.attachments, 'mention');
+    child.stdin.on('error', () => {});
+    child.stdin.write(`${JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: message }] } })}\n`);
+    child.stdin.end();
+  }
+
   // The desktop runs the turn; follow it in the transcript it writes, from where it ended.
   // `sent`: the desktop already has the message (a session it has just created with it);
   // `note`: what it changed in its settings for that message.
@@ -1298,6 +1398,9 @@ class ClaudeBridge {
     return { pressed: true };
   }
   async interrupt(id: string): Promise<{ pending: boolean }> {
+    // A turn this console handed to the CLI ends with that process: no desktop window to stop.
+    const cli = this.cliRuns.get(id);
+    if (cli) { try { cli.kill('SIGINT'); } catch { /* it had already exited */ } return { pending: false }; }
     const run = this.runs.get(id);
     // A message still waiting for a full-screen program to leave the front never reached the desktop: taken back here.
     if (run?.deferred) { run.cancelled = true; this.runs.delete(id); return { pending: false }; }

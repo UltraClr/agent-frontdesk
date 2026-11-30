@@ -1705,3 +1705,41 @@ test('a signed-out Claude Code is told the sign-in command that works on this ma
     assert.equal(english('读取不到 Claude Code 的登录信息，请先运行 claude auth login'), 'Claude Code is signed out. Run claude auth login first.');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('a session the CLI started in a terminal is listed from its transcript, and resumed only when idle', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-home-'));
+  const dir = path.join(home, '.claude', 'projects', '-Users-someone-project');
+  fs.mkdirSync(dir, { recursive: true });
+  const id = 'a1b2c3d4-0000-4000-8000-000000000001';
+  const record = (uuid: string, type: string, message: unknown, stop: string | null = null) => ({
+    type, uuid, sessionId: id, timestamp: new Date().toISOString(), cwd: '/Users/someone/project',
+    ...(stop ? { message: { ...(message as object), stop_reason: stop } } : { message }),
+  });
+  const file = path.join(dir, `${id}.jsonl`);
+  fs.writeFileSync(file, [
+    record('u1', 'user', { role: 'user', content: [{ type: 'text', text: '你好' }] }),
+    record('a1', 'assistant', { role: 'assistant', content: [{ type: 'text', text: '你好，有什么可以帮你' }] }, 'end_turn'),
+  ].map(line => JSON.stringify(line)).join('\n'));
+
+  const bridge = new ClaudeBridge({ home, desktopHome: macDesktopHome(home), env: {}, bin: '/bin/claude-test', desktop: fake<ClaudeDesktop>({}) });
+  const session = bridge.list().find(item => item.id === id);
+  // The desktop has no index entry for it, so the list has to come from the transcript itself.
+  assert.ok(session, 'the terminal session is listed');
+  assert.equal(session.metadata?.terminal, true);
+  assert.equal(session.metadata?.group?.cwd, '/Users/someone/project');
+  assert.equal(bridge.read(id).turns.length, 1);
+
+  // A turn whose last record is a tool call, written a moment ago, is running in that terminal:
+  // resuming it here would put two writers on one transcript, so nothing is sent.
+  fs.writeFileSync(file, [
+    record('u1', 'user', { role: 'user', content: [{ type: 'text', text: '你好' }] }),
+    record('a1', 'assistant', { role: 'assistant', content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: {} }] }, 'tool_use'),
+  ].map(line => JSON.stringify(line)).join('\n'));
+  const refusal = await new Promise<string>(resolve => {
+    const events = bridge.sendMessage(id, { prompt: '再说一句' });
+    events.on('error', (err: Error) => resolve(err.message));
+    events.on('completed', () => resolve(''));
+    setTimeout(() => resolve(''), 3000);
+  });
+  assert.match(refusal, /正在终端里执行/);
+});
