@@ -157,10 +157,16 @@ let locators: [String: [Locator]] = {
 // ---- the app ----
 let bundleId = setting("bundleId")
 let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundleId).first
-if args.first == "check" { out(["ok": true, "trusted": AXIsProcessTrusted(), "running": app != nil]) }
+// With the Mac's screen locked the window server hands out no windows: the app's main window then
+// reads as the application itself, which lists itself among its own children, and nothing on the
+// page can be read or pressed until the person unlocks. `check` says so, and every other command
+// stops here with that reason (measured: a command that went on walked that tree without end).
+func screenLocked() -> Bool { ((CGSessionCopyCurrentDictionary() as NSDictionary?)?["CGSSessionScreenIsLocked"] as? NSNumber)?.boolValue ?? false }
+if args.first == "check" { out(["ok": true, "trusted": AXIsProcessTrusted(), "running": app != nil, "locked": screenLocked()]) }
 guard !bundleId.isEmpty else { fail("usage", "缺少桌面版的配置（AX_PROFILE）") }
 guard AXIsProcessTrusted() else { fail("not_trusted", "工作台没有辅助功能权限") }
 guard let app else { fail("not_running", "桌面版没有在运行") }
+if screenLocked() { fail("locked", "这台电脑锁屏了，\(appName)的界面读不到：解锁后再试") }
 
 let appRoot = AXUIElementCreateApplication(app.processIdentifier)
 // Chromium builds its page's accessibility tree only once a client asks for it, and how it is asked
@@ -216,10 +222,12 @@ func role(_ e: AXUIElement) -> String { attr(e, "AXRole") as? String ?? "" }
 func value(_ e: AXUIElement) -> String { attr(e, "AXValue") as? String ?? "" }
 // Windows on another Space are missing from AXWindows; the main window is still reachable.
 func root() -> AXUIElement { (attr(appRoot, "AXMainWindow") as! AXUIElement?) ?? appRoot }
+// (The application is never walked into from below: with no window to give, the app lists itself
+// as its own child, and a walk that followed it would not end.)
 func walk(_ e: AXUIElement, _ depth: Int = 0, _ visit: (AXUIElement) -> Bool) -> Bool {
   if depth > 60 { return false }
   if visit(e) { return true }
-  for c in (attr(e, "AXChildren") as? [AXUIElement] ?? []) { if walk(c, depth + 1, visit) { return true } }
+  for c in (attr(e, "AXChildren") as? [AXUIElement] ?? []) where !CFEqual(c, appRoot) { if walk(c, depth + 1, visit) { return true } }
   return false
 }
 func first(_ match: (AXUIElement) -> Bool) -> AXUIElement? { var hit: AXUIElement?; _ = walk(root()) { e in if match(e) { hit = e; return true }; return false }; return hit }
@@ -647,8 +655,12 @@ func current() -> String {
 }
 // Sidebar rows are buttons named "<title>", or "<title> <state>" ("Running", "Started by …"):
 // every row that may be the conversation, the likeliest first (its exact name, then with a state).
+// A desktop may draw its rows as links instead (Claude's were buttons until its sidebar became
+// links that carry no address): a link counts only inside the profile's "sidebar", since a reply
+// can hold a link that begins with the same words, and pressing that one would open it.
 func titledRows(_ title: String) -> [AXUIElement] {
-  let rows = every { role($0) == "AXButton" && label($0).hasPrefix(title) }
+  let links = find("sidebar").map { within($0) { role($0) == "AXLink" && label($0).hasPrefix(title) } } ?? []
+  let rows = every { role($0) == "AXButton" && label($0).hasPrefix(title) } + links
   let exact = rows.filter { label($0) == title }, stated = rows.filter { label($0).hasPrefix(title + " ") }
   return exact + stated + rows.filter { label($0) != title && !label($0).hasPrefix(title + " ") }
 }
@@ -739,7 +751,7 @@ func show(_ title: String, at: String, _ ids: [String: String] = [:]) -> Bool {
   let link = setting("sessionLink")
   let linkable = mayFront && !link.isEmpty && !ids.isEmpty && !ids.values.contains(where: { $0.isEmpty })
   // A desktop whose page has an address but whose rows are known only by title (profile
-  // "sessionRowsBy": "title"; Claude's rows are plain buttons, its page "/epitaxy/local_…"): two
+  // "sessionRowsBy": "title"; Claude's rows carry only their title, its page "/epitaxy/local_…"): two
   // conversations may share the title, so each row with it is pressed in turn until the page's
   // address is this conversation's. None of them → not shown, and the command does nothing to
   // whatever conversation is on screen instead.
@@ -761,12 +773,27 @@ func show(_ title: String, at: String, _ ids: [String: String] = [:]) -> Bool {
     // "nestedSessions": the sessions under another) are unfolded where they are, which leaves the
     // desktop behind the person's app, and the rows with the title are tried again each time more
     // of them are drawn.
-    var tried = titledRows(title).count
-    for _ in 0..<16 {
-      guard let more = findAll("moreSessions").first ?? findAll("nestedSessions").first else { break }
-      press(more); wait(0.4); stale()
-      let count = titledRows(title).count
-      if count > tried { tried = count; if byRows() { return true } }
+    func unfolded() -> Bool {
+      var tried = titledRows(title).count
+      for _ in 0..<16 {
+        guard let more = findAll("moreSessions").first ?? findAll("nestedSessions").first else { break }
+        press(more); wait(0.4); stale()
+        let count = titledRows(title).count
+        if count > tried { tried = count; if byRows() { return true } }
+      }
+      return false
+    }
+    if unfolded() { return true }
+    // A section the person keeps folded (profile "sessionSections": the sidebar's headings, a
+    // project's or a group's) draws none of its rows. Each folded one is unfolded in turn, looked
+    // through like the rest, and folded again, found or not: the sidebar is left as the person had it.
+    for name in findAll("sessionSections").filter({ !expanded($0) }).map(label) {
+      func heading() -> AXUIElement? { findAll("sessionSections").first { label($0) == name } }
+      guard let folded = heading(), !expanded(folded) else { continue }
+      press(folded); wait(0.4); stale()
+      let found = byRows() || unfolded()
+      if let open = heading(), expanded(open) { press(open); wait(0.2); stale() }
+      if found { trace("found in the folded section \(name.prefix(30))"); return true }
     }
     if linkable { openLink(link, ids); if until(3, here) { trace("showing \(title.prefix(30)) by link"); return true } }
     trace("no row shows \(at)")
@@ -1498,7 +1525,7 @@ func walkPages(_ e: AXUIElement, _ area: AXUIElement? = nil, _ depth: Int = 0, _
   if depth > 60 { return false }
   let here = role(e) == "AXWebArea" ? e : area
   if visit(e, here) { return true }
-  for c in (attr(e, "AXChildren") as? [AXUIElement] ?? []) { if walkPages(c, here, depth + 1, visit) { return true } }
+  for c in (attr(e, "AXChildren") as? [AXUIElement] ?? []) where !CFEqual(c, appRoot) { if walkPages(c, here, depth + 1, visit) { return true } }
   return false
 }
 func sameElement(_ a: AXUIElement?, _ b: AXUIElement?) -> Bool { a == nil ? b == nil : b != nil && CFEqual(a!, b!) }

@@ -1436,12 +1436,15 @@ namespace Frontdesk.Driver
         // ---- which conversation is on screen, and going to one (ax-driver.swift's show) ----
         // Sidebar rows are buttons named "<title>", or "<title> <state>" ("Running", "Unread response"):
         // every row that may be the conversation, the likeliest first (its exact name, then with a state).
+        // A desktop may draw its rows as links instead (Claude's were buttons until its sidebar became
+        // links that carry no address): a link counts only inside the profile's "sidebar", since a reply
+        // can hold a link that begins with the same words, and pressing that one would open it.
         static List<Node> TitledRows(string title)
         {
             ReadPage();
             Node box = Find("sidebar");
             IEnumerable<Node> scope = box != null ? Within(box) : nodes;
-            List<Node> rows = scope.Where(n => RoleIs(n, "AXButton") && Label(n).StartsWith(title, StringComparison.Ordinal)).ToList();
+            List<Node> rows = scope.Where(n => (RoleIs(n, "AXButton") || (box != null && RoleIs(n, "AXLink"))) && Label(n).StartsWith(title, StringComparison.Ordinal)).ToList();
             Func<Node, bool> exact = n => Label(n) == title || n.Name == title;
             Func<Node, bool> stated = n => !exact(n) && Label(n).StartsWith(title + " ", StringComparison.Ordinal);
             return rows.Where(exact).Concat(rows.Where(stated)).Concat(rows.Where(n => !exact(n) && !stated(n))).ToList();
@@ -1537,7 +1540,7 @@ namespace Frontdesk.Driver
             string link = Setting("sessionLink");
             bool linkable = MayFront && link.Length > 0 && !string.IsNullOrEmpty(localId);
             // A desktop whose page has an address but whose rows are known only by title (profile
-            // "sessionRowsBy": "title"; Claude's rows are plain buttons, its page "/epitaxy/local_..."): two
+            // "sessionRowsBy": "title"; Claude's rows carry only their title, its page "/epitaxy/local_..."): two
             // conversations may share the title, so each row with it is pressed in turn until the page's
             // address is this conversation's. None of them: not shown, and the command does nothing to
             // whatever conversation is on screen instead. A press after which nothing changed at all was
@@ -1563,14 +1566,33 @@ namespace Frontdesk.Driver
                 // Rows the sidebar folds away (profile "moreSessions": a project's "Show 20 more";
                 // "nestedSessions": the sessions under another) are unfolded where they are, and the rows
                 // with the title are tried again each time more of them are drawn.
-                int tried = TitledRows(title).Count;
-                for (int i = 0; i < 16; i++)
+                Func<bool> unfolded = () =>
                 {
-                    Node more = FindAll("moreSessions").FirstOrDefault() ?? FindAll("nestedSessions").FirstOrDefault();
-                    if (more == null) break;
-                    Press(more); Wait(0.4);
-                    int count = TitledRows(title).Count;
-                    if (count > tried) { tried = count; if (byRows()) return true; }
+                    int tried = TitledRows(title).Count;
+                    for (int i = 0; i < 16; i++)
+                    {
+                        Node more = FindAll("moreSessions").FirstOrDefault() ?? FindAll("nestedSessions").FirstOrDefault();
+                        if (more == null) break;
+                        Press(more); Wait(0.4);
+                        int count = TitledRows(title).Count;
+                        if (count > tried) { tried = count; if (byRows()) return true; }
+                    }
+                    return false;
+                };
+                if (unfolded()) return true;
+                // A section the person keeps folded (profile "sessionSections": the sidebar's headings, a
+                // project's or a group's) draws none of its rows. Each folded one is unfolded in turn, looked
+                // through like the rest, and folded again, found or not: the sidebar is left as the person had it.
+                foreach (string name in FindAll("sessionSections").Where(n => !Expanded(n)).Select(n => Label(n)).ToList())
+                {
+                    Func<Node> heading = () => FindAll("sessionSections").FirstOrDefault(n => Label(n) == name);
+                    Node folded = heading();
+                    if (folded == null || Expanded(folded)) continue;
+                    Press(folded); Wait(0.4);
+                    bool found = byRows() || unfolded();
+                    Node open = heading();
+                    if (open != null && Expanded(open)) { Press(open); Wait(0.2); }
+                    if (found) { Trace("found in the folded section " + name); return true; }
                 }
                 if (linkable) { OpenLink(link, new Dictionary<string, string> { { "localId", localId } }); if (Until(3, here)) { Trace("showing " + title + " by link"); return true; } }
                 Trace("no row shows " + at);

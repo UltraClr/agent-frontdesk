@@ -75,6 +75,8 @@ export interface SessionMeta extends DesktopSession {
   /** When the desktop last showed this session. */
   lastFocusedAt?: number;
   parentLocalId: string; status: string; needsAction: string; wrapUp: string;
+  /** A side chat of its parent (the desktop's "btw"): a tab in that session's Side chat pane, with no row in the sidebar. */
+  sideChat?: boolean;
 }
 /** A transcript, parsed once per change. */
 export interface ParsedTranscript {
@@ -524,7 +526,7 @@ class ClaudeBridge {
               model: asText(field('model') || ''), effort: asText(field('effort') || ''), permissionMode: asText(field('permissionMode') || ''), isArchived: !!field('isArchived'),
               createdAt: num(field('createdAt')), lastActivityAt: num(field('lastActivityAt')), lastTurnEdgeAt: num(field('lastTurnEdgeAt')), latestUserFrameAt: num(field('latestUserFrameAt')), lastFocusedAt: num(field('lastFocusedAt')),
               parentLocalId: asText(field('spawnedFrom', 'sessionId') || ''), status: asText(field('postTurnSummary', 'status_category') || ''), needsAction: asText(field('postTurnSummary', 'needs_action') || ''),
-              wrapUp: asText(field('turnWrapUp', 'description') || ''),
+              wrapUp: asText(field('turnWrapUp', 'description') || ''), sideChat: field('spawnedFrom', 'btw') === true,
             };
             this.metaCache.set(full, { mtimeMs: stat.mtimeMs, meta });
             entries.push(meta);
@@ -833,9 +835,15 @@ class ClaudeBridge {
     const results = await this.control(['get_usage']);
     return usageOf(results['get_usage']);
   }
-  async sendBlockedReason(_id?: string | null): Promise<string | undefined> {
+  async sendBlockedReason(id?: string | null): Promise<string | undefined> {
     const state = await this.desktop.check();
-    return state.available ? '' : state.reason;
+    if (!state.available) return state.reason;
+    // A side chat is a tab in its session's Side chat pane: the desktop's sidebar has no row for it,
+    // so the helper cannot bring it up, and nothing is sent.
+    const meta = id ? this.metaFor(id) : undefined;
+    if (!meta?.sideChat) return '';
+    const parent = this.desktopIndex().find(session => session.localId === meta.parentLocalId);
+    return `这是「${parent?.title || ''}」里的侧聊，Claude 桌面版的侧栏里没有它，工作台没法把消息交给它：请在桌面版里那个会话的侧聊面板里接着聊`;
   }
   media(sessionId: string, key: string): MediaFile | null {
     const match = /^(.+)-(\d+)$/.exec(key || '');

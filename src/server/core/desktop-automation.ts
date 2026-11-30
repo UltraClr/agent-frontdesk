@@ -265,6 +265,8 @@ class DesktopAutomation {
       state = !result.ok ? { available: false, ...(result.error !== undefined ? { reason: result.error } : {}) }
         : !result.trusted ? { available: false, reason: windows ? WINDOWS_NOT_TRUSTED : NOT_TRUSTED, code: 'not_trusted' }
         : !result.running ? { available: false, reason: `${this.label}没有在运行`, code: 'not_running' }
+        // (macOS: with the screen locked the desktop's window cannot be read or pressed at all.)
+        : result['locked'] === true ? { available: false, reason: `这台电脑锁屏了，${this.label}的界面读不到：解锁后再试`, code: 'locked' }
         // Windows: available once the engine has a flow there (<engine>-desktop.cs). Which commands it
         // ports is the engine's own: Claude's sends through its window, Codex's only starts new chats
         // (everything else of Codex's goes through its app-server and router).
