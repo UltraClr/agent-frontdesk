@@ -92,7 +92,7 @@ export class GroupWorkflowDialog {
       form.noValidate = !!preview;
       button.textContent = t(preview ? '确认派发' : '预览派发');
       previewBox.innerHTML = preview ? preview.steps.map(step => `<section class="group-workflow-step"><strong>${escape(step.member)} · ${escape(this.label(step.engine))}</strong>
-        <pre>${escape(step.prompt)}</pre>${step.followsPrevious ? `<p>${t('附上第一位成员本次的原生结果摘录（最多 2500 字）。')}</p>` : ''}</section>`).join('')
+        <pre>${escape(step.prompt)}</pre>${step.followsPrevious ? `<p>${t('附上第一位成员本次的原生结果摘录（最多 8000 字）。')}</p>` : ''}</section>`).join('')
         + (preview.sources.length ? `<details><summary>${t('随任务发送的引用')}</summary>${preview.sources.map(item => `<blockquote>${escape(item.text)}${item.truncated ? '…' : ''}</blockquote>`).join('')}</details>` : '')
         + (confirmation?.summarize ? `<p class="field-help">${t('收齐结果后请群主汇总')}</p>` : '') : '';
     };

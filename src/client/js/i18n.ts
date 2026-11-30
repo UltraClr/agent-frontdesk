@@ -84,7 +84,7 @@ const EN: Record<string, string> = {
   '收齐结果后请群主汇总': 'Ask the host to summarize the results',
   '第一位提交主张后，第二位复核。': 'Member 1 submits claims, then member 2 reviews them.',
   '两位成员收到同一份材料，各自给出方案。': 'Both members receive the same material and prepare their own proposal.',
-  '附上第一位成员本次的原生结果摘录（最多 2500 字）。': 'Includes an excerpt of member 1’s native result from this task (up to 2,500 characters).',
+  '附上第一位成员本次的原生结果摘录（最多 8000 字）。': 'Includes an excerpt of member 1’s native result from this task (up to 8,000 characters).',
   '预览派发': 'Preview dispatch', '确认派发': 'Confirm dispatch', '返回编辑': 'Back to editing', '随任务发送的引用': 'Quotes included in the assignment',
   '请填写任务材料和验收条件': 'Enter the task material and acceptance criteria.', '请选择两位不同的群成员': 'Choose two distinct group members.',
   '请先预览任务': 'Preview the task first.', '请先完成或停止当前群任务': 'Complete or stop the current group task first.',

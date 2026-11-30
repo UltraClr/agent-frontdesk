@@ -642,7 +642,7 @@ test('supplementing a task preserves late native receipts without advancing the 
   await poll();
   assert.deepEqual(fixture.sent.map(message => message.target), [host, 'dsh:B', host]);
   assert.match(must(fixture.sent[2]).prompt, /Use the amended requirements/);
-  assert.match(must(fixture.sent[2]).prompt, /"remaining":2/, 'the already submitted member still counts toward the task limit');
+  assert.match(must(fixture.sent[2]).prompt, /"remaining":8/, 'the already submitted member still counts toward the task limit');
 
   fixture.finish(1, 'OLD_REVISION_RESULT');
   await poll();
@@ -678,7 +678,7 @@ test('supplementing before the first native turn keeps the original and new requ
   const prompt = must(fixture.sent[0]).prompt;
   assert.equal(prompt.split('ORIGINAL_REQUIREMENT').length, 2);
   assert.equal(prompt.split('ADDED_REQUIREMENT').length, 2);
-  assert.match(prompt, /"remaining":3/, 'cancelled unsent work does not consume any delivery budget');
+  assert.match(prompt, /"remaining":9/, 'cancelled unsent work does not consume any delivery budget');
 });
 
 test('the default host read only supplies the current task while replies can quote a specific previous result', async t => {
@@ -1377,3 +1377,63 @@ test('a native confirmation stays in the sending group after the original turn e
   assert.equal(reopened.view(id).messages.at(-1)?.text, 'The proposed plan');
   assert.equal(fixture.sent.length, 1);
 });
+
+test('three-member parallel rounds keep budget for cross-review and preserve long replies and excerpts', async t => {
+  const fixture = setup(t), groups = await fixture.reopen();
+  const { id } = await fixture.create(fixture.codex, 'three-way-parallel');
+  const poll = async () => { await groups.poll(); await groups.poll(); };
+  await poll();
+  const host = 'codex:' + groups.view(id).sessionId;
+
+  groups.send(id, { key: 'task', text: 'Run two parallel rounds across A, B, and C, then summarize', allowParallel: true });
+  await poll();
+  fixture.finish(0, groupAction({ action: 'collect', mode: 'parallel', summarize: true, questions: [
+    { member: 'A', text: 'Round 1 A' },
+    { member: 'B', text: 'Round 1 B' },
+    { member: 'C', text: 'Round 1 C' },
+  ] }));
+  await poll();
+  assert.deepEqual(fixture.sent.slice(1).map(item => item.target), ['dsh:A', 'dsh:B', 'dsh:C']);
+  const plan = must(groups.progress(id)).dispatchPlan;
+  assert.equal(plan.length, 3);
+  assert.equal(new Set(plan.map(step => 'parallelBatch' in step ? step.parallelBatch : '')).size, 1);
+
+  // Replies longer than 12k are kept up to 40k, and excerpts passed to host/members keep up to 8k.
+  const longReplyA = 'A_HEAD_' + 'x'.repeat(6500) + '_A_AT_6500_' + 'y'.repeat(12000) + '_A_TAIL';
+  fixture.finish(1, longReplyA);
+  fixture.finish(2, 'B_ROUND1_RESULT');
+  fixture.finish(3, 'C_ROUND1_RESULT');
+  await poll();
+
+  assert.equal(fixture.sent.length, 5, 'host resumes after all three parallel members finish');
+  const hostResume = must(fixture.sent[4]);
+  assert.equal(hostResume.target, host);
+  assert.match(hostResume.prompt, /"remaining":6/, 'remaining budget allows a second three-member cross-review round');
+  assert.match(hostResume.prompt, /_A_AT_6500_/, 'host excerpt keeps content past the old 3,000-char cutoff');
+  const storedA = must(groups.view(id).messages.find(msg => msg.author === 'A'));
+  assert.match(storedA.text, /_A_TAIL$/, 'member reply longer than 12,000 chars is not truncated');
+
+  // Round 2 cross-review in parallel citing A's round-1 reply.
+  fixture.finish(4, groupAction({ action: 'collect', mode: 'parallel', summarize: true, questions: [
+    { member: 'A', text: 'Cross-review B and C', sources: [storedA.id] },
+    { member: 'B', text: 'Cross-review A', sources: [storedA.id] },
+    { member: 'C', text: 'Cross-review A', sources: [storedA.id] },
+  ] }));
+  await poll();
+  assert.deepEqual(fixture.sent.slice(5).map(item => item.target), ['dsh:A', 'dsh:B', 'dsh:C']);
+  assert.match(must(fixture.sent[6]).prompt, /_A_AT_6500_/, 'member excerpt keeps content past the old 2,500-char cutoff');
+
+  fixture.finish(5, 'A_ROUND2');
+  fixture.finish(6, 'B_ROUND2');
+  fixture.finish(7, 'C_ROUND2');
+  await poll();
+  assert.equal(fixture.sent.length, 9);
+  assert.match(must(fixture.sent[8]).prompt, /"remaining":3/);
+
+  const longSummary = 'SUMMARY_HEAD_' + 'z'.repeat(8500) + '_SUMMARY_TAIL';
+  fixture.finish(8, groupAction({ action: 'summary', text: longSummary }));
+  await poll();
+  assert.equal(groups.progress(id)?.state, 'completed');
+  assert.match(groups.view(id).messages.at(-1)?.text || '', /_SUMMARY_TAIL$/, 'host summary longer than 6,000 chars is preserved');
+});
+

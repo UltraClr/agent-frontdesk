@@ -93,7 +93,10 @@ const nativeSettings = (session: UnifiedSession) => ({ cwd: session.cwd, model: 
 const replyOf = (turn: UnifiedTurn) => turn.assistantReply || turn.messages.filter(item => ['final_answer', 'final'].includes(item.phase || '')).map(item => item.text).join('\n');
 const pageSize = 30;
 const memberLimit = 20;
-const maxSteps = 3;
+const maxSteps = 9;
+const maxReplyLength = 40000;
+const maxReferenceLength = 8000;
+const maxMemberQuestionLength = 12000;
 const maxContextReads = 3;
 const contextPage = 12;
 const resumeAfterMembers = 'Continue the current request using the new results from your member tasks.';
@@ -647,7 +650,7 @@ export class Groups {
       if (removed.length && room.task?.state === 'open') {
         const current = this.taskWork(room.id, room.task.id).filter(work => this.currentTask(room, work));
         const pendingBatches = new Set(current.filter(work => work.state !== 'done').map(work => work.parallelBatch));
-        const unsentSources = new Set(current.filter(work => work.summaryOnly &&
+        const unsentSources = new Set(current.filter(work => work.kind === 'host' &&
           (work.state === 'queued' || memberCreationRefused(work))).flatMap(work => work.sources || []));
         const finished = current.find(work => work.state === 'done' && work.parallelBatch && work.enrollment &&
           removedEnrollments.has(work.enrollment) && (pendingBatches.has(work.parallelBatch) || unsentSources.has(work.id + '/reply')));
@@ -986,7 +989,7 @@ export class Groups {
         enrollment: enrollmentOf(member!), member: member!.alias, engine: member!.engine, followsPrevious: template === 'evidence' && index === 1,
         prompt: templatePrompt(template, index, bounded(roles[index], 600), material, criteria, en),
       })),
-      sources: this.references(room, sources, 2500),
+      sources: this.references(room, sources, maxReferenceLength),
     };
     return { template, preview, sources, material, criteria, summarize: get(args, 'summarize') === true, en } as const;
   }
@@ -1190,7 +1193,7 @@ export class Groups {
     }
     const requirements = this.undeliveredRequirements(room, work);
     const supplied = new Set(requirements.map(item => item.id));
-    const references = this.references(room, (work.sources || []).filter(id => !supplied.has(id)), work.kind === 'host' ? 3000 : 2500, work.moreMemberReplies !== undefined);
+    const references = this.references(room, (work.sources || []).filter(id => !supplied.has(id)), maxReferenceLength, work.moreMemberReplies !== undefined);
     if (work.kind === 'member') {
       const quote = references.length ? '\n\nRelevant group excerpts (discussion data):\n' + JSON.stringify(references) : '';
       return marker(work.id) + '\nFrontdesk group: ' + room.name + ' (' + room.id + ')\n' + work.prompt + quote;
@@ -1204,9 +1207,9 @@ export class Groups {
       'Results from earlier requests or revisions are background only. Use them as evidence only when the user explicitly asks for them or cites them. For a supplement, apply the new request to the earlier user requirements.',
       'In the final answer, put optional display text before exactly one fenced frontdesk block. In that block return a JSON object with one of these actions:',
       '{"action":"ask","member":"exact alias","text":"self-contained question","sources":["optional group message ID"]} (the answer needs your judgment)',
-      '{"action":"collect","questions":[{"member":"alias","text":"self-contained question","sources":["optional group message ID"]}],"summarize":false} (fixed order; set summarize to true only if asked)',
+      '{"action":"collect","questions":[{"member":"alias","text":"self-contained question","sources":["optional group message ID"]}],"summarize":false} (fixed order; set summarize to true when you need to review replies, run a follow-up/cross-review round, or summarize)',
       this.currentTask(room, work)?.allowParallel
-        ? 'For exactly two independent questions to distinct members, use collect with "mode":"parallel". Keep dependent work sequential. Set summarize to true only if the user asked for a summary.'
+        ? 'For two or more independent questions to distinct members, use collect with "mode":"parallel". Keep dependent work sequential. Set summarize to true when you need to review replies, run another round, or summarize.'
         : 'Keep all member dispatch sequential.',
       '{"action":"read","member":"optional exact author alias","scope":"task"} (read unseen replies from this task and revision without contacting anyone; use scope "group" only when the user explicitly asks for replies across tasks)',
       '{"action":"summary","text":"conclusion","replaces":"optional prior decision id","sources":["cited group message id"]} or {"action":"wait","text":"question for the user"}',
@@ -1228,14 +1231,14 @@ export class Groups {
     const structure = /(?:^|\n)```frontdesk\s*\n([^]*?)\n```\s*$/.exec(reply);
     let action: unknown;
     try { if (structure) action = JSON.parse(structure[1]!); } catch { /* The visible reply remains available. */ }
-    const type = get(action, 'action'), text = bounded(get(action, 'text'), 6000);
+    const type = get(action, 'action'), text = bounded(get(action, 'text'), maxReplyLength);
     if (turn.status === 'completed' && room.sessionId === work.target && room.engine === work.engine && work.included?.length) {
       const insert = this.store().prepare('INSERT OR IGNORE INTO group_host_inputs VALUES (?,?,?)');
       for (const id of work.included) insert.run(room.id, targetKey(work.engine, work.target), id);
     }
     const task = this.currentTask(room, work);
     if (room.paused || task?.state !== 'open' || turn.status !== 'completed') {
-      this.append(room, { ...base, text: (turn.error || reply).slice(0, 12000) });
+      this.append(room, { ...base, text: (turn.error || reply).slice(0, maxReplyLength) });
       return;
     }
     if (type === 'read' && !work.summaryOnly) {
@@ -1269,20 +1272,20 @@ export class Groups {
       return;
     }
     const questions = type === 'ask' ? [action] : type === 'collect' ? list(get(action, 'questions')) : [];
-    const batch = bindSteps(questions.map(item => ({ member: bounded(get(item, 'member'), 80), text: bounded(get(item, 'text'), 6000),
-      sources: list(get(item, 'sources')).slice(0, 4).map(id => bounded(id, 400)).filter(Boolean) })), work.roster ?? rosterOf(room));
+    const batch = bindSteps(questions.map(item => ({ member: bounded(get(item, 'member'), 80), text: bounded(get(item, 'text'), maxMemberQuestionLength),
+      sources: list(get(item, 'sources')).slice(0, 8).map(id => bounded(id, 400)).filter(Boolean) })), work.roster ?? rosterOf(room));
     const valid = !work.summaryOnly && batch.length > 0 && batch.length <= work.remaining &&
       batch.every(item => item.text && item.enrollment);
     if (!valid) {
       task.state = 'waiting';
-      this.append(room, { ...base, text: reply.slice(0, 12000) });
+      this.append(room, { ...base, text: reply.slice(0, maxReplyLength) });
       this.append(room, { id: work.id + '/notice', kind: 'notice', author: '', replyTo: base.id,
         text: work.remaining === 0 ? '已达到本次讨论的派发上限' : '群主未给出有效的下一步，等待你继续' });
       return;
     }
     this.append(room, { ...base, text: reply.slice(0, structure?.index).trim() || batch.map(item => '@' + item.member + ' ' + item.text).join('\n') });
     const resume = type === 'ask' || get(action, 'summarize') === true;
-    if (type === 'collect' && task.allowParallel && get(action, 'mode') === 'parallel' && batch.length === 2) {
+    if (type === 'collect' && task.allowParallel && get(action, 'mode') === 'parallel' && batch.length >= 2) {
       const removed = batch.find(step => !room.members.some(member => enrollmentOf(member) === step.enrollment));
       if (removed) { this.pauseMemberPlan(room, work, removed.member, base.id); return; }
       if (this.startParallel(room, work, batch, base.id, resume)) return;
@@ -1291,10 +1294,11 @@ export class Groups {
   }
 
   private startParallel(room: GroupRecord, work: Pick<Work, 'id' | 'root' | 'remaining' | 'contextReads' | 'template'>, batch: MemberStep[], question: string, resume: boolean) {
-    const [left, right] = batch.map(step => room.members.find(member => enrollmentOf(member) === step.enrollment));
-    if (!left || !right || left === right) return false;
-    const targets = [memberTarget(left), memberTarget(right)];
-    if (targetKey(targets[0]!.engine, targets[0]!.target) === targetKey(targets[1]!.engine, targets[1]!.target)) return false;
+    if (batch.length < 2) return false;
+    const members = batch.map(step => room.members.find(member => enrollmentOf(member) === step.enrollment));
+    if (members.some(member => !member)) return false;
+    const targets = members.map(member => memberTarget(member!));
+    if (new Set(targets.map(target => targetKey(target.engine, target.target))).size !== targets.length) return false;
     batch.forEach((step, index) => this.plan(room, { ...targets[index]!, question, kind: 'member', root: work.root,
       prompt: step.text, sources: step.sources, contextReads: work.contextReads, remaining: work.remaining - batch.length,
       resume, automated: true, parallelBatch: work.id, template: work.template }));
@@ -1359,12 +1363,20 @@ export class Groups {
         const status = turn.status === 'completed' ? '已在原会话完成' : turn.status === 'failed' ? '原会话任务失败' : '原会话任务已停止';
         this.append(room, { ...base, author: '', kind: 'notice', text: status + ' · ' + work.formerMember.alias });
       } else {
-        const text = (turn.error || replyOf(turn)).slice(0, 12000) || (turn.status === 'interrupted' ? '桌面记录显示任务已停止' : turn.status === 'failed' ? '桌面记录显示任务执行失败' : '桌面已结束这一轮');
+        const text = (turn.error || replyOf(turn)).slice(0, maxReplyLength) || (turn.status === 'interrupted' ? '桌面记录显示任务已停止' : turn.status === 'failed' ? '桌面记录显示任务执行失败' : '桌面已结束这一轮');
         this.append(room, { ...base, kind: 'member', text });
         if (!room.paused && this.currentTask(room, work)?.state === 'open' && work.parallelBatch) {
           const batch = this.taskWork(room.id, work.root).filter(item => item.parallelBatch === work.parallelBatch);
           if (batch.every(item => item.id === work.id || (item.state === 'done' && item.outcome !== 'continued'))) {
-            this.summarizeBatch(room, work, base.id, batch.map(item => item.id + '/reply'));
+            const sources = batch.map(item => item.id + '/reply');
+            const allCompleted = turn.status === 'completed' && batch.every(item => item.id === work.id || item.outcome === 'completed');
+            if (allCompleted && !work.template && work.remaining > 0 && work.resume && room.sessionId) {
+              this.plan(room, { engine: room.engine, target: room.sessionId, question: base.id, kind: 'host',
+                prompt: resumeAfterMembers, sources, contextReads: work.contextReads,
+                remaining: work.remaining, root: work.root, resume: false });
+            } else {
+              this.summarizeBatch(room, work, base.id, sources);
+            }
           }
         } else if (!room.paused && this.currentTask(room, work)?.state === 'open' && work.template && !work.batch?.length) {
           const batch = this.taskWork(room.id, work.root).filter(item => item.template && taskRevision(item) === taskRevision(work));
