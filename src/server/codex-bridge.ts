@@ -394,6 +394,31 @@ class CodexBridge extends EventEmitter {
     }));
   }
 
+  /**
+   * Group receipts are matched by a marker in the turn's prompt. When the person stops a
+   * group-dispatched turn in the desktop and then starts the chat again, Codex writes a
+   * newer turn with no marker. Without help the group only sees the aborted (terminal) turn
+   * and reports "task stopped" forever, never reading the resumed work. Report such a turn
+   * as continued at the next one, so the group shows "continued in the original chat"
+   * instead of a dead end.
+   */
+  async coordinationHistory(threadId: string, receipt?: { marker: string; turnId?: string | null }): Promise<History> {
+    const history = await this.getThread(threadId);
+    if (!receipt) return history;
+    const turns = history.turns || [];
+    const index = turns.findIndex(turn => (!receipt.turnId || turn.id === receipt.turnId) && promptStarts(turn.userPrompt, receipt.marker));
+    if (index < 0) return history;
+    const marked = turns[index]!;
+    if (marked.status !== 'interrupted') return history;
+    const next = turns.slice(index + 1).find(turn => turn.id !== marked.id);
+    if (next) return { ...history, receiptContinuation: { turnId: marked.id, nextTurnId: next.id } };
+    // The aborted turn may still be the last one written while a resumed turn is running
+    // and has not been persisted yet. A busy session with the marked turn aborted means
+    // the chat was restarted; keep watching instead of finalising it as stopped.
+    if (history.session?.status === 'busy') return { ...history, receiptContinuation: { turnId: marked.id, nextTurnId: marked.id } };
+    return history;
+  }
+
   async getThread(threadId: string): Promise<History> {
     await this.start();
     const rawThread = await this.readThread(threadId, true);

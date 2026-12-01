@@ -1,0 +1,111 @@
+{
+  "name": "Grok Bot",
+  "bundleId": "com.anysphere.sand",
+  "sessionLink": "grokbot://app/v1/agent?id={id}",
+  "sessionRowsBy": "title",
+  "refreshAnchors": [
+    "composer",
+    "chatPane"
+  ],
+  "sendSlot": "sendSeat",
+  "questionSubmit": "Submit",
+  "questionSkip": "Skip",
+  "offscreenMenu": "key",
+  "windows": {
+    "exe": "Grok Bot.exe",
+    "windowStateFile": "%APPDATA%\\Grok Bot\\window-state.json",
+    "settleMs": 400
+  },
+  "locators": {
+    "sidebar": [
+      {
+        "role": "AXGroup",
+        "class": "sand-agents-sidebar"
+      },
+      {
+        "role": "AXGroup",
+        "subrole": "AXLandmarkComplementary",
+        "name": "Bot"
+      }
+    ],
+    "chatPane": [
+      {
+        "role": "AXGroup",
+        "class": "sand-chat"
+      },
+      {
+        "role": "AXGroup",
+        "subrole": "AXLandmarkMain"
+      }
+    ],
+    "conversationHeading": [
+      {
+        "role": "AXHeading",
+        "id": "sand-conversation-heading"
+      }
+    ],
+    "agentRow": [
+      {
+        "role": "AXButton",
+        "class": "sand-agent-item"
+      }
+    ],
+    "composerDock": [
+      {
+        "role": "AXGroup",
+        "class": "sand-chat-input-dock"
+      }
+    ],
+    "composer": [
+      {
+        "role": "AXTextArea",
+        "class": "sand-prompt-field"
+      },
+      {
+        "role": "AXTextArea",
+        "name": "提示词"
+      },
+      {
+        "role": "AXTextArea",
+        "name": "Prompt"
+      }
+    ],
+    "sendSeat": {
+      "role": "AXButton",
+      "class": "sand-prompt-send",
+      "inside": "composerDock"
+    },
+    "send": [
+      {
+        "role": "AXButton",
+        "name": "发送消息",
+        "class": "sand-prompt-send"
+      },
+      {
+        "role": "AXButton",
+        "name": "Send message",
+        "class": "sand-prompt-send"
+      }
+    ],
+    "stop": [
+      {
+        "role": "AXButton",
+        "name": "停止生成"
+      },
+      {
+        "role": "AXButton",
+        "name": "Stop generation"
+      }
+    ],
+    "newChat": [
+      {
+        "role": "AXButton",
+        "name": "新建 Bot"
+      },
+      {
+        "role": "AXButton",
+        "name": "New Bot"
+      }
+    ]
+  }
+}

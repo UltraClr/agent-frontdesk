@@ -91,6 +91,16 @@ const sameSetup = (left: GroupMember, right: GroupMember) => left.setup?.workspa
 const effectiveWorkspace = (room: Pick<GroupRecord, 'workspace'>, member: GroupMember) => member.setup?.workspace === null ? undefined : member.setup?.workspace || room.workspace;
 const nativeSettings = (session: UnifiedSession) => ({ cwd: session.cwd, model: session.metadata.desktop?.model || session.metadata.model || undefined });
 const replyOf = (turn: UnifiedTurn) => turn.assistantReply || turn.messages.filter(item => ['final_answer', 'final'].includes(item.phase || '')).map(item => item.text).join('\n');
+// The action belongs in one frontdesk block. A desktop sometimes echoes the next prompt after
+// that block, so the block does not have to be the very end of the reply. Text after it is not shown.
+function hostDirective(reply: string): { action: unknown; display: string } {
+  let last: RegExpMatchArray | undefined;
+  for (const match of reply.matchAll(/(?:^|\n)```frontdesk[ \t]*\n([\s\S]*?)\n```/g)) last = match;
+  if (!last) return { action: undefined, display: reply };
+  let action: unknown;
+  try { action = JSON.parse(last[1] ?? ''); } catch { /* The visible reply remains available. */ }
+  return { action, display: reply.slice(0, last.index).trim() };
+}
 const pageSize = 30;
 const memberLimit = 20;
 const maxSteps = 9;
@@ -389,7 +399,7 @@ export class Groups {
     return {
       projects: projects.status === 'fulfilled' ? projects.value : [],
       models: models.status === 'fulfilled' && (engine.capabilities.createRequiresPrompt || engine.coordinator.groupMember.prepareModel)
-        ? models.value.map(({ id, name }) => ({ id, name })) : [],
+        ? models.value.map(({ id, name, reasoningEfforts, defaultReasoningEffort }) => ({ id, name, reasoningEfforts, defaultReasoningEffort })) : [],
       registeredProject: !!engine.coordinator.groupProject,
       discussionFolder: !!engine.coordinator.groupMember.root,
     };
@@ -428,17 +438,32 @@ export class Groups {
     }
   }
 
-  private async checkModel(engine: Engine, model: string | undefined) {
-    if (!model) return;
-    if ((!engine.capabilities.createRequiresPrompt && !engine.coordinator?.groupMember?.prepareModel) ||
-      !(await engine.models()).some(item => item.id === model)) {
-      throw failure('所选模型当前不可用，请重新选择 · ' + model, { status: 409, notSent: true });
+  private async checkModel(engine: Engine, setup: GroupMemberSetup | undefined) {
+    const model = setup?.model;
+    const effort = setup?.reasoningEffort;
+    // Only a configured choice needs validating; a bare member never reads the catalog,
+    // which keeps an unset setup free of any native/model lookup.
+    if (!model && !effort) return;
+    const available = await engine.models();
+    if (model) {
+      if ((!engine.capabilities.createRequiresPrompt && !engine.coordinator?.groupMember?.prepareModel) ||
+        !available.some(item => item.id === model)) {
+        throw failure('所选模型当前不可用，请重新选择 · ' + model, { status: 409, notSent: true });
+      }
+    }
+    if (effort) {
+      const target = model ? available.find(item => item.id === model) : available.find(item => item.isDefault);
+      if (target?.reasoningEfforts?.length && !target.reasoningEfforts.includes(effort)) {
+        throw failure('所选模型没有这一档推理强度 · ' + effort, { status: 409, notSent: true });
+      }
     }
   }
 
   private readSetup(args: unknown): GroupMemberSetup {
     const workspace = get(args, 'workspace');
-    return { workspace: workspace === null ? null : this.readWorkspace(workspace), model: bounded(get(args, 'model'), 250) || undefined };
+    return { workspace: workspace === null ? null : this.readWorkspace(workspace),
+      model: bounded(get(args, 'model'), 250) || undefined,
+      reasoningEffort: bounded(get(args, 'reasoningEffort'), 60) || undefined };
   }
 
   private canConfigure(room: GroupRecord, member: GroupMember) {
@@ -458,7 +483,7 @@ export class Groups {
     const setup = this.readSetup(args);
     if (member.sessionId) setup.workspace = member.setup?.workspace;
     else await this.checkWorkspace(engine, effectiveWorkspace(room, { ...member, setup }));
-    await this.checkModel(engine, setup.model);
+    await this.checkModel(engine, setup);
     this.transaction(() => {
       const current = this.record(id);
       const stored = current.members.find(item => item.id === memberId);
@@ -571,7 +596,7 @@ export class Groups {
         const alias = bounded(get(item, 'alias'), 80) || target.label;
         member = { id: randomUUID(), engine: engineId, title: room.name + ' · ' + alias, alias, dedicated: true, setup: this.readSetup(get(item, 'setup')) };
         await this.checkWorkspace(target, effectiveWorkspace(room, member));
-        await this.checkModel(target, member.setup?.model);
+        await this.checkModel(target, member.setup);
       } else {
         let catalog = catalogs.get(engineId);
         if (!catalog) { catalog = await adapter.catalog(); catalogs.set(engineId, catalog); }
@@ -947,7 +972,7 @@ export class Groups {
               text: '已替换任务并停止原任务的后续派发', replyTo: prior.id, taskId: prior.id, taskRevision: prior.revision });
           }
         }
-        room.task.allowParallel = get(args, 'allowParallel') === true;
+        room.task.allowParallel = get(args, 'allowParallel') !== false;
         room.version++;
         if (prior) this.finishUnsent(room, prior.id);
         task = room.task;
@@ -1207,10 +1232,10 @@ export class Groups {
       'Results from earlier requests or revisions are background only. Use them as evidence only when the user explicitly asks for them or cites them. For a supplement, apply the new request to the earlier user requirements.',
       'In the final answer, put optional display text before exactly one fenced frontdesk block. In that block return a JSON object with one of these actions:',
       '{"action":"ask","member":"exact alias","text":"self-contained question","sources":["optional group message ID"]} (the answer needs your judgment)',
-      '{"action":"collect","questions":[{"member":"alias","text":"self-contained question","sources":["optional group message ID"]}],"summarize":false} (fixed order; set summarize to true when you need to review replies, run a follow-up/cross-review round, or summarize)',
-      this.currentTask(room, work)?.allowParallel
-        ? 'For two or more independent questions to distinct members, use collect with "mode":"parallel". Keep dependent work sequential. Set summarize to true when you need to review replies, run another round, or summarize.'
-        : 'Keep all member dispatch sequential.',
+      '{"action":"collect","questions":[{"member":"alias","text":"self-contained question","sources":["optional group message ID"]}],"summarize":false} (set summarize to true when you need to review replies, run a follow-up/cross-review round, or summarize)',
+      this.currentTask(room, work)?.allowParallel === false
+        ? 'This task requires sequential dispatch. Do not set "mode":"parallel".'
+        : 'You choose the dispatch mode. For independent questions to two or more distinct members, use collect with "mode":"parallel". Omit mode when a later question depends on an earlier member reply.',
       '{"action":"read","member":"optional exact author alias","scope":"task"} (read unseen replies from this task and revision without contacting anyone; use scope "group" only when the user explicitly asks for replies across tasks)',
       '{"action":"summary","text":"conclusion","replaces":"optional prior decision id","sources":["cited group message id"]} or {"action":"wait","text":"question for the user"}',
       'Ask or collect only if the user authorized contacting members and remaining is positive. For member tasks, cite only the sources that the recipient needs.',
@@ -1228,9 +1253,8 @@ export class Groups {
 
   private finishHost(room: GroupRecord, work: Work, turn: UnifiedTurn, base: Omit<GroupMessage, 'text' | 'seq'>) {
     const reply = replyOf(turn);
-    const structure = /(?:^|\n)```frontdesk\s*\n([^]*?)\n```\s*$/.exec(reply);
-    let action: unknown;
-    try { if (structure) action = JSON.parse(structure[1]!); } catch { /* The visible reply remains available. */ }
+    const directive = hostDirective(reply);
+    const action = directive.action, shown = (directive.display || reply).slice(0, maxReplyLength);
     const type = get(action, 'action'), text = bounded(get(action, 'text'), maxReplyLength);
     if (turn.status === 'completed' && room.sessionId === work.target && room.engine === work.engine && work.included?.length) {
       const insert = this.store().prepare('INSERT OR IGNORE INTO group_host_inputs VALUES (?,?,?)');
@@ -1278,14 +1302,14 @@ export class Groups {
       batch.every(item => item.text && item.enrollment);
     if (!valid) {
       task.state = 'waiting';
-      this.append(room, { ...base, text: reply.slice(0, maxReplyLength) });
+      this.append(room, { ...base, text: shown });
       this.append(room, { id: work.id + '/notice', kind: 'notice', author: '', replyTo: base.id,
         text: work.remaining === 0 ? '已达到本次讨论的派发上限' : '群主未给出有效的下一步，等待你继续' });
       return;
     }
-    this.append(room, { ...base, text: reply.slice(0, structure?.index).trim() || batch.map(item => '@' + item.member + ' ' + item.text).join('\n') });
+    this.append(room, { ...base, text: directive.display || batch.map(item => '@' + item.member + ' ' + item.text).join('\n') });
     const resume = type === 'ask' || get(action, 'summarize') === true;
-    if (type === 'collect' && task.allowParallel && get(action, 'mode') === 'parallel' && batch.length >= 2) {
+    if (type === 'collect' && task.allowParallel !== false && get(action, 'mode') === 'parallel' && batch.length >= 2) {
       const removed = batch.find(step => !room.members.some(member => enrollmentOf(member) === step.enrollment));
       if (removed) { this.pauseMemberPlan(room, work, removed.member, base.id); return; }
       if (this.startParallel(room, work, batch, base.id, resume)) return;
@@ -1518,13 +1542,15 @@ export class Groups {
     if (work.state !== 'queued') return this.bindMember(work, engine, cwd, privateFolder);
     const requiresPrompt = !!engine.capabilities.createRequiresPrompt;
     let model: string | undefined;
+    let reasoningEffort: string | undefined;
     try {
       const blocked = await engine.blocked?.(null);
       if (blocked) throw new Error(blocked);
       await this.checkWorkspace(engine, workspace);
-      await this.checkModel(engine, member.setup?.model);
+      await this.checkModel(engine, member.setup);
       if (cwd && privateFolder) fs.mkdirSync(cwd, { recursive: true, mode: 0o700 });
       if (requiresPrompt) model = member.setup?.model || await adapter.defaultModel?.();
+      reasoningEffort = member.setup?.reasoningEffort;
     } catch (error) {
       this.memberPreflightIssue(work, member, error, errorField(error, 'notSent') === true);
       return;
@@ -1533,7 +1559,7 @@ export class Groups {
     if (this.stopped || !this.claimWork(work, member)) return;
     try {
       const prompt = requiresPrompt ? this.makePrompt(room, work) : undefined;
-      const result = await this.createNative(engine, { cwd, title: work.nativeTitlePrefix + member.alias, prompt, model,
+      const result = await this.createNative(engine, { cwd, title: work.nativeTitlePrefix + member.alias, prompt, model, reasoningEffort,
         ...(requiresPrompt ? { nativeCreationMarker: marker(work.id) } : {}) }, work.id);
       if (this.stopped) return;
       const live = this.activeWork(work.id);
@@ -1659,14 +1685,15 @@ export class Groups {
         const model = engine.coordinator.modelForSend?.(history.session);
         const initialMember = work.initialMember && member ? member : undefined;
         const initialModel = initialMember?.setup?.model;
-        if (initialMember && initialModel && (!work.automated || work.version === room.version)) {
+        const initialEffort = initialMember?.setup?.reasoningEffort;
+        if (initialMember && (initialModel || initialEffort) && (!work.automated || work.version === room.version)) {
           try {
-            if (history.turns.length && nativeSettings(history.session).model !== initialModel) {
+            if (history.turns.length && initialModel && nativeSettings(history.session).model !== initialModel) {
               throw new Error('成员会话已开始，请沿用桌面模型或打开原会话修改');
             }
             if (!history.turns.length) {
-              await this.checkModel(engine, initialModel);
-              await engine.coordinator.groupMember?.prepareModel?.(work.target, initialModel);
+              await this.checkModel(engine, initialMember.setup);
+              if (initialModel) await engine.coordinator.groupMember?.prepareModel?.(work.target, initialModel);
             }
           } catch (error) {
             this.memberPreflightIssue(work, initialMember, error, true);
@@ -1675,7 +1702,13 @@ export class Groups {
         }
         if (!this.stopped && this.claimWork(work, initialMember, room.version)) {
           const workId = work.id;
-          this.runs.start(work.engine, work.target, { prompt, model: initialModel ? undefined : model, attachments: [] },
+          // The model is applied at creation (or by prepareModel for a fresh chat), so an
+          // already configured first turn must not be reset. The configured effort is passed
+          // on the untouched first turn; later turns follow the chat's own desktop setting.
+          const freshFirstTurn = !!initialMember && !history.turns.length;
+          this.runs.start(work.engine, work.target,
+            { prompt, model: initialModel ? undefined : model,
+              ...(freshFirstTurn && initialEffort ? { reasoningEffort: initialEffort } : {}), attachments: [] },
             { origin: workId, onNotSent: reason => this.rejectUnsent(workId, reason) });
         }
       } catch { /* Leave ambiguous sends in the journal for native reconciliation. */ }

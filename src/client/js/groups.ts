@@ -39,9 +39,14 @@ function modelChoices(models: GroupMemberOptions['models'], model?: string) {
     models.map(option => `<option value="${escape(option.id)}" ${option.id === model ? 'selected' : ''}>${escape(option.name)}</option>`).join('');
 }
 
+const effortChoices = (model?: GroupMemberOptions['models'][number], current?: string) =>
+  `<option value="">${t('跟随模型默认')}</option>` +
+  (model?.reasoningEfforts || []).map(effort => `<option value="${escape(effort)}" ${effort === current ? 'selected' : ''}>${escape(effort)}</option>`).join('');
+
 function setupFields(member: GroupMember, options?: GroupMemberOptions) {
   const workspace = member.setup?.workspace;
   const listId = 'group-projects-' + member.id;
+  const pickedModel = options?.models.find(option => option.id === member.setup?.model);
   return `<div class="group-member-setup" data-group-member-setup>
     <label>${t('工作目录')}
       ${member.sessionId ? `<code>${escape(member.nativeSettings?.cwd || '')}</code>` : `
@@ -57,6 +62,9 @@ function setupFields(member: GroupMember, options?: GroupMemberOptions) {
     <label>${t('模型')}
       <select data-group-model>${modelChoices(options?.models || [], member.setup?.model)}</select>
     </label>
+    <label data-group-effort-row ${pickedModel?.reasoningEfforts?.length ? '' : 'hidden'}>${t('推理强度')}
+      <select data-group-effort>${effortChoices(pickedModel, member.setup?.reasoningEffort)}</select>
+    </label>
     ${!member.sessionId ? `<small data-group-project-hint ${options?.registeredProject ? '' : 'hidden'}>${t('指定项目需要先在桌面版登记。')}</small>` : ''}
   </div>`;
 }
@@ -70,6 +78,17 @@ function showMemberOptions(fields: Element, options: GroupMemberOptions) {
   if (noProject) noProject.textContent = t(options.discussionFolder ? '专用讨论目录' : '不绑定项目');
   const model = fields.querySelector<HTMLSelectElement>('[data-group-model]');
   if (model) model.innerHTML = modelChoices(options.models, model.value);
+  const effort = fields.querySelector<HTMLSelectElement>('[data-group-effort]');
+  const effortRow = fields.querySelector<HTMLElement>('[data-group-effort-row]');
+  if (effort && effortRow) {
+    const picked = options.models.find(option => option.id === model?.value);
+    const choices = picked?.reasoningEfforts || [];
+    const previous = effort.value;
+    effort.innerHTML = effortChoices(picked);
+    // Keep a previously chosen effort when the new model still offers it.
+    if (previous && choices.includes(previous)) effort.value = previous;
+    effortRow.hidden = !choices.length;
+  }
 }
 
 function readSetup(fields: HTMLElement, previous?: GroupMemberSetup): GroupMemberSetup {
@@ -81,7 +100,8 @@ function readSetup(fields: HTMLElement, previous?: GroupMemberSetup): GroupMembe
     input.required = custom;
   }
   const workspace = mode ? mode.value === 'project' ? input?.value.trim() || '' : mode.value === 'none' ? null : undefined : previous?.workspace;
-  return { workspace, model: fields.querySelector<HTMLSelectElement>('[data-group-model]')?.value || undefined };
+  return { workspace, model: fields.querySelector<HTMLSelectElement>('[data-group-model]')?.value || undefined,
+    reasoningEffort: fields.querySelector<HTMLSelectElement>('[data-group-effort]')?.value || undefined };
 }
 
 function hostPickerFields() {
@@ -231,7 +251,7 @@ export class GroupPanel {
         <div class="group-composer-toolbar">
           <label><span>${t('发送给')}</span><span class="group-select">${icon('at-sign')}<select aria-label="${t('收件人')}"></select>${icon('chevron-down')}</span></label>
           <label data-group-task-action hidden><span>${t('任务操作')}</span><span class="group-select"><select aria-label="${t('任务操作')}"></select>${icon('chevron-down')}</span></label>
-          <label data-group-dispatch-mode><span>${t('派发方式')}</span><span class="group-select"><select aria-label="${t('派发方式')}"><option value="">${t('按顺序')}</option><option value="parallel">${t('允许并行')}</option></select>${icon('chevron-down')}</span></label>
+          <label data-group-dispatch-mode><span>${t('派发方式')}</span><span class="group-select"><select aria-label="${t('派发方式')}"><option value="">${t('由群主决定')}</option><option value="serial">${t('只按顺序')}</option></select>${icon('chevron-down')}</span></label>
           <button type="button" class="group-template-trigger" data-group-template>${icon('list-plus')}${t('使用模板')}</button>
           <button class="primary-button group-send" type="submit">${icon('arrow-up')}<span>${t('发送')}</span></button>
         </div>
@@ -278,7 +298,7 @@ export class GroupPanel {
     this.input.addEventListener('input', () => { this.draft.key = undefined; this.save(); });
     this.receiver.addEventListener('change', () => this.changeRecipient());
     this.dispatchMode.addEventListener('change', () => {
-      this.draft.allowParallel = this.dispatchMode.value === 'parallel';
+      this.draft.allowParallel = this.dispatchMode.value === 'serial' ? false : undefined;
       this.draft.key = undefined;
       this.save();
     });
@@ -596,7 +616,7 @@ export class GroupPanel {
 
   private updateTaskAction() {
     this.dispatchMode.closest('label')!.hidden = !!this.receiver.value;
-    this.dispatchMode.value = this.draft.allowParallel ? 'parallel' : '';
+    this.dispatchMode.value = this.draft.allowParallel === false ? 'serial' : '';
     const task = this.room?.task;
     const active = !!task && activeTaskStates.has(task.state);
     const action = this.draft.taskAction;
@@ -1071,7 +1091,15 @@ export class GroupPanel {
       if (event.target instanceof Element) {
         const row = event.target.closest<HTMLElement>('[data-group-selection-key]');
         const member = row && selected.get(row.dataset['groupSelectionKey'] || '');
-        if (row && member?.dedicated && event.target.closest('[data-group-member-setup]')) member.setup = readSetup(row);
+        if (row && member?.dedicated && event.target.closest('[data-group-member-setup]')) {
+          member.setup = readSetup(row);
+          if (event.target.matches('[data-group-model]')) {
+            const options = optionsByEngine.get(member.engine);
+            if (options) showMemberOptions(row, options);
+            // The model switch can drop the previously chosen effort; keep setup in sync.
+            member.setup = readSetup(row);
+          }
+        }
       }
       if (!(event.target instanceof HTMLInputElement)) return;
       const member = selected.get(event.target.dataset['memberKey'] || '');

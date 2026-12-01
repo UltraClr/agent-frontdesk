@@ -6,11 +6,13 @@ export interface GroupMemberSetup {
   workspace?: string | null;
   /** Omitted uses the native new-chat setting. */
   model?: string;
+  /** Omitted uses the model's own native default; set to override it for this member's chat. */
+  reasoningEffort?: string;
 }
 
 export interface GroupMemberOptions {
   projects: Pick<Project, 'name' | 'cwd'>[];
-  models: Pick<Model, 'id' | 'name'>[];
+  models: Pick<Model, 'id' | 'name' | 'reasoningEfforts' | 'defaultReasoningEffort'>[];
   registeredProject: boolean;
   discussionFolder: boolean;
 }

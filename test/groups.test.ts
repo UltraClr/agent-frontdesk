@@ -165,20 +165,39 @@ test('a receipt continued in the native chat closes the pending item without imp
   });
 });
 
-test('an unapproved parallel request falls back to sequential collection', async t => {
-  const fixture = setup(t), groups = await fixture.reopen();
-  const { id } = await fixture.create(fixture.codex, 'serial');
-  await groups.poll();
-  groups.send(id, { key: 'task', text: 'Follow the two steps in order' });
-  await groups.poll();
-  fixture.finish(0, groupAction({ action: 'collect', mode: 'parallel', questions: [
-    { member: 'A', text: 'First' }, { member: 'B', text: 'Second' },
-  ] }));
-  await groups.poll(); await groups.poll();
-  assert.deepEqual(fixture.sent.slice(1).map(item => item.target), ['dsh:A']);
-  fixture.finish(1, 'First result');
-  await groups.poll(); await groups.poll();
-  assert.equal(fixture.sent[2]?.target, 'dsh:B');
+test('the host chooses parallel dispatch unless the task requires a fixed order', async t => {
+  await t.test('a parallel collect runs without a user switch, and text after the action is ignored', async t => {
+    const fixture = setup(t), groups = await fixture.reopen();
+    const { id } = await fixture.create(fixture.codex, 'host-chooses');
+    await groups.poll();
+    groups.send(id, { key: 'task', text: 'Review both items' });
+    await groups.poll();
+    fixture.finish(0, 'Round two\n' + groupAction({ action: 'collect', mode: 'parallel', questions: [
+      { member: 'A', text: 'First' }, { member: 'B', text: 'Second' },
+    ] }) + '\n\nHuman: <USER_REQUEST>\nechoed prompt\n');
+    await groups.poll(); await groups.poll();
+    assert.deepEqual(fixture.sent.slice(1).map(item => item.target), ['dsh:A', 'dsh:B']);
+    const messages = groups.view(id).messages;
+    assert.equal(messages.some(item => item.text.includes('echoed prompt')), false);
+    assert.equal(messages.some(item => item.text.includes('Round two')), true);
+    assert.equal(messages.some(item => item.kind === 'notice'), false);
+  });
+
+  await t.test('an explicit sequential task ignores a parallel action', async t => {
+    const fixture = setup(t), groups = await fixture.reopen();
+    const { id } = await fixture.create(fixture.codex, 'serial');
+    await groups.poll();
+    groups.send(id, { key: 'task', text: 'Follow the two steps in order', allowParallel: false });
+    await groups.poll();
+    fixture.finish(0, groupAction({ action: 'collect', mode: 'parallel', questions: [
+      { member: 'A', text: 'First' }, { member: 'B', text: 'Second' },
+    ] }));
+    await groups.poll(); await groups.poll();
+    assert.deepEqual(fixture.sent.slice(1).map(item => item.target), ['dsh:A']);
+    fixture.finish(1, 'First result');
+    await groups.poll(); await groups.poll();
+    assert.equal(fixture.sent[2]?.target, 'dsh:B');
+  });
 });
 
 test('evidence template previews participants and passes the actual first reply only after completion', async t => {
@@ -1437,3 +1456,63 @@ test('three-member parallel rounds keep budget for cross-review and preserve lon
   assert.match(groups.view(id).messages.at(-1)?.text || '', /_SUMMARY_TAIL$/, 'host summary longer than 6,000 chars is preserved');
 });
 
+
+test('a dedicated member applies its configured reasoning effort instead of the model default', async t => {
+  const fixture = setup(t);
+  const groups = await fixture.reopen();
+  fixture.codex.models = () => [{ id: 'codex-model', name: 'Codex Model',
+    reasoningEfforts: ['low', 'medium', 'high', 'ultra'], defaultReasoningEffort: 'ultra' }];
+  const options = await groups.memberOptions(fixture.codex);
+  assert.deepEqual(options.models[0]?.reasoningEfforts, ['low', 'medium', 'high', 'ultra']);
+  assert.equal(options.models[0]?.defaultReasoningEffort, 'ultra');
+
+  const { id } = await groups.create(fixture.codex, { key: 'effort', name: 'Effort', members: [
+    { engine: 'codex', newSession: true, alias: 'Reviewer', setup: { model: 'codex-model', reasoningEffort: 'medium' } },
+  ] });
+  await groups.poll();
+  groups.send(id, { key: 'one', member: 'Reviewer', text: 'Review with medium effort' });
+  await groups.poll(); await groups.poll();
+  const created = fixture.created.find(item => item.input.reasoningEffort === 'medium');
+  assert(created, 'the configured effort reaches createNative, overriding the model default');
+  assert.equal(created?.input.model, 'codex-model');
+
+  // An effort the model does not offer is refused before anything is created.
+  await assert.rejects(groups.create(fixture.codex, { key: 'bad-effort', name: 'Bad effort', members: [
+    { engine: 'codex', newSession: true, alias: 'Other', setup: { model: 'codex-model', reasoningEffort: 'turbo' } },
+  ] }), /推理强度/);
+});
+
+test('a stopped group receipt resumed in the native chat is reported as continued, not stopped', async t => {
+  const fixture = setup(t);
+  const groups = await fixture.reopen();
+  const { id } = await fixture.create(fixture.codex, 'resume');
+  await groups.poll();
+  groups.send(id, { key: 'task', text: 'Delegate one item', member: 'A' });
+  await groups.poll(); await groups.poll();
+  const first = must(fixture.sent[0]);
+  const history = must(fixture.histories.get(first.target));
+
+  // Make the coordinator read receipt-aware, as Codex now is. When the marked turn was
+  // aborted and the chat was restarted, it reports the newer turn as a continuation.
+  const adapter = fixture.dsh.coordinator!;
+  const baseRead = adapter.read!;
+  adapter.read = ((target: string, receipt?: { marker: string; turnId?: string | null }) => {
+    const read = baseRead(target) as unknown as { turns: UnifiedTurn[] };
+    if (receipt) {
+      const marked = read.turns.find(item => (!receipt.turnId || item.id === receipt.turnId) && item.userPrompt.includes(receipt.marker));
+      const next = read.turns.find(item => item.id === 'resumed');
+      if (marked?.status === 'interrupted' && next) return { ...read, receiptContinuation: { turnId: marked.id, nextTurnId: next.id } };
+    }
+    return read;
+  }) as typeof adapter.read;
+
+  // The dispatched turn is aborted in the desktop, then the person restarts the chat:
+  // by the time Frontdesk next reads, both turns are present.
+  history.turns.push(new UnifiedTurn({ id: 'aborted', userPrompt: first.prompt,
+    status: 'interrupted', statusEvidence: 'turn_aborted' }));
+  history.turns.push(turn('resumed', '', 'The resumed work finally answered'));
+  await groups.poll();
+  const messages = groups.view(id).messages;
+  assert(messages.some(message => /续接/.test(message.text || '')), 'the resumed turn is reported as a continuation, not a dead-end stop');
+  assert(!messages.some(message => /原会话任务已停止/.test(message.text || '')), 'no stale stopped notice');
+});

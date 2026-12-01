@@ -21,12 +21,34 @@
 // open its status line says where it is ("GPT-6.1 Sol Standard, 2 of 5.").
 
 func norm(_ text: String) -> String { text.lowercased().replacingOccurrences(of: "-", with: " ").trimmingCharacters(in: .whitespaces) }
+// The catalog calls a custom model "GPT-6.2 Sol · ReeliverseAPI 3". The desktop menu drops the
+// "GPT-" and keeps the provider: "6.2 Sol · ReeliverseAPI 3". Some rows also omit the provider.
+func modelNames(_ model: String) -> [String] {
+  let full = norm(model)
+  var names = [full]
+  let parts = full.components(separatedBy: " · ")
+  let core = parts[0].trimmingCharacters(in: .whitespaces)
+  let provider = parts.dropFirst().joined(separator: " · ")
+  if !core.isEmpty && !names.contains(core) { names.append(core) }
+  if core.hasPrefix("gpt ") {
+    let short = String(core.dropFirst(4)).trimmingCharacters(in: .whitespaces)
+    if !short.isEmpty && !names.contains(short) { names.append(short) }
+    if !provider.isEmpty {
+      let withProvider = short + " · " + provider
+      if !names.contains(withProvider) { names.append(withProvider) }
+    }
+  }
+  return names
+}
 func modelMenu() -> AXUIElement? { find("modelMenu") }
 // "Change project: <name>" while the page has a project, "Choose project" while it has none.
 func projectMenu() -> AXUIElement? { find("projectMenu") ?? find("projectChooser") }
 // What the closed model button says: "<model> <effort>", e.g. "GPT-6.1 Sol Medium".
 func shownLabel() -> String { modelMenu().map(name) ?? "" }  // only while no menu is open
-func shows(model: String) -> Bool { let shown = norm(shownLabel()), want = norm(model); return shown == want || shown.hasPrefix(want + " ") }
+func shows(model: String) -> Bool {
+  let shown = norm(shownLabel())
+  return modelNames(model).contains { shown == $0 || shown.hasPrefix($0 + " ") }
+}
 let effortNames = profile["effortNames"] as? [String: String] ?? [:]
 let effortSteps = profile["effortSteps"] as? [String: String] ?? [:]
 func shows(effort label: String) -> Bool { shownLabel().hasSuffix(" " + label) }
@@ -56,7 +78,19 @@ func applySettings() throws -> [String] {
     guard let select = selectModelRow() else { throw Stop(code: "no_model_menu", message: "Codex 桌面版的模型菜单里找不到选模型的入口") }
     press(select)
     var choice: AXUIElement?
-    for _ in 0..<12 { wait(0.2); choice = items().first { norm(name($0)) == norm(model) }; if choice != nil { break } }
+    let names = modelNames(model)
+    // The model list opens as its own window, and Codex draws a row as a menu item or a radio
+    // button. The catalog name is longer than the row ("GPT-6.2 Sol · ReeliverseAPI 3" / "6.2 Sol").
+    func modelChoices() -> [AXUIElement] {
+      let windows = (attr(appRoot, "AXWindows") as? [AXUIElement]) ?? []
+      let roots = windows.isEmpty ? [root()] : windows
+      return roots.flatMap { box in within(box) { role($0) == "AXMenuItem" || role($0) == "AXRadioButton" } }
+    }
+    for _ in 0..<12 {
+      wait(0.2)
+      choice = names.lazy.compactMap { want in modelChoices().first { norm(name($0)) == want } }.first
+      if choice != nil { break }
+    }
     guard let choice else { throw Stop(code: "model_unavailable", message: "Codex 桌面版的模型菜单里没有 \(model)") }
     press(choice)
     for _ in 0..<12 { wait(0.2); if !expanded(button) { break } }

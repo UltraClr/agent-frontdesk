@@ -58,7 +58,7 @@ const EN: Record<string, string> = {
   '指定项目': 'Choose a project',
   '不绑定项目': 'No project',
   '专用讨论目录': 'Dedicated discussion folder',
-  '跟随桌面新会话': 'Use desktop new-chat settings',
+  '跟随桌面新会话': 'Use desktop new-chat settings', '跟随模型默认': 'Use model default',
   '成员创建设置': 'Member setup',
   '管理成员': 'Manage members',
   '群成员': 'Group members',
@@ -69,7 +69,7 @@ const EN: Record<string, string> = {
   '已移出群聊': 'Removed from group',
   '已撤销待投递消息，成员已移出': 'Unsent message withdrawn after removal',
   '查看任务进度': 'View task progress', '正在推进': 'In progress', '群任务受阻': 'Group task blocked',
-  '派发方式': 'Dispatch mode', '按顺序': 'Sequential', '允许并行': 'Allow parallel dispatch', '并行派发': 'Parallel dispatch',
+  '派发方式': 'Dispatch mode', '由群主决定': 'Host decides', '只按顺序': 'Sequential only', '并行派发': 'Parallel dispatch',
   '部分成员已完成': 'Some members completed',
   '需要你处理': 'Needs your attention', '需要审批': 'Approval required', '等待计划确认': 'Plan confirmation required',
   '投递待核实': 'Delivery needs verification', '查看投递进度': 'View delivery progress',
@@ -266,7 +266,7 @@ const EN: Record<string, string> = {
   // agents on and off (the rail's "+", settings, and the page shown while none is on)
   '添加 Agent': 'Add an agent', '管理 Agent…': 'Manage agents…', '从 Agent 栏移除': 'Remove from the rail', '启用 {name}': 'Turn on {name}',
   '打开开关，这个 Agent 就接上它的桌面版，出现在 Agent 栏里。关掉只是把它从工作台拿走，桌面版和里面的聊天不受影响。': 'Turn an agent on to connect it to its desktop app and add it to the rail. Turning it off only takes it out of Frontdesk; the desktop app and its chats are untouched.',
-  '已启用': 'On', '已启用 · 桌面版已连接': 'On · desktop app connected', '已启用 · 桌面版没连上': "On · desktop app isn't reachable", '已启用 · 桌面版没连上：{reason}': "On · desktop app isn't reachable: {reason}",
+  '已启用': 'On', '已启用 · 桌面版已连接': 'On · desktop app connected', '已启用 · 桌面版没开，通过 CLI 连接': 'On · desktop app is closed, connected through the CLI', '已启用 · 桌面版没连上': "On · desktop app isn't reachable", '已启用 · 桌面版没连上：{reason}': "On · desktop app isn't reachable: {reason}",
   '未启用': 'Off', '未启用 · 这台电脑上有它的桌面版': 'Off · its desktop app is on this computer', '未启用 · 这台电脑上没找到它的桌面版': "Off · its desktop app wasn't found on this computer",
   '正在接上它的桌面版…': 'Connecting to its desktop app…', '正在移除…': 'Removing…', '没能启用：{reason}': "Couldn't turn it on: {reason}", '这个工作台还没有集成任何 Agent': 'No agents are built into this Frontdesk yet',
   '工作台正跟着 {name} 的 {n} 轮任务，移除后它会在桌面版里继续跑，只是这里不再显示。': "Frontdesk is following {n} running turn(s) of {name}. They keep running in the desktop app; they just won't show here.",
@@ -300,7 +300,7 @@ const EN: Record<string, string> = {
   '刷新会话': 'Refresh chats', '正在读取会话…': 'Loading chats…', '没有匹配的聊天': 'No chats found', '还没有聊天，从新建聊天开始': 'No chats yet. Start a new one.',
   '长对话只从桌面版读到了 {read} / {total} 条消息': 'Only {read} of {total} messages could be read from the desktop app for this long chat', '模式': 'Mode', '{name} 的模式': '{name} mode', '{name} 模式还没有接入': "{name} mode isn't connected yet", '还没有聊天': 'No chats yet', '未命名聊天': 'Untitled', '草稿': 'Draft', '收起': 'Show less', '显示更多': 'Show more', '正在运行': 'Running', '需要查看': 'Needs attention',
   '关闭会话列表': 'Close sidebar', '关闭侧栏': 'Close sidebar', '切换会话列表': 'Toggle sidebar', '拖动调整会话列表宽度，双击恢复默认': 'Drag to resize. Double-click to reset.',
-  '引擎已就绪': 'Connected', '桌面版界面有改动': 'Desktop app changed', '{n} 个控件的认法要更新：{keys}': '{n} controls need a new locator: {keys}', '上次在后台操作后，窗口没有回到原位': "After the last action from behind, the window didn't go back where it was", '仅可查看历史': 'Read-only', '引擎未连接': 'Not connected', '正在连接': 'Connecting…', '同步中': 'Syncing',
+  '引擎已就绪': 'Connected', '已通过 CLI 连接': 'Connected through the CLI', '桌面版界面有改动': 'Desktop app changed', '{n} 个控件的认法要更新：{keys}': '{n} controls need a new locator: {keys}', '上次在后台操作后，窗口没有回到原位': "After the last action from behind, the window didn't go back where it was", '仅可查看历史': 'Read-only', '引擎未连接': 'Not connected', '正在连接': 'Connecting…', '同步中': 'Syncing',
   '我的': 'Profile', '我的头像': 'Your avatar', '设置': 'Settings',
   // sending on Windows takes the focus for a moment (said once at the first send; Settings shows it again)
   '在 Windows 上代发消息时会短暂拿走焦点…': 'Sending on Windows takes the focus for a moment…',
@@ -379,7 +379,7 @@ const EN: Record<string, string> = {
   '读工作台的接入手册': 'Read the Frontdesk guide', '选好进桌面版的通道': 'Pick how messages reach its desktop app', '分阶段接数据、补能力': 'Connect its data, one capability at a time', '真实走一遍后交付': 'Try it for real, then ship',
   '提示词': 'Prompt', '复制手册路径': 'Copy guide path', '复制提示词': 'Copy prompt', '已选中，按 ⌘C 复制': 'Selected. Press ⌘C to copy.', '已选中，按 Ctrl+C 复制': 'Selected. Press Ctrl+C to copy.', '已复制路径': 'Path copied', '手册位置：': 'Guide: ', '工作台项目目录': 'Frontdesk project folder',
   // The health panel (src/client/js/health.ts): what the page draws, and the park issues it names.
-  '引擎体检': 'Engine health', '终端': 'Terminal', '终端里启动的会话': 'Started in a terminal', '沿用终端会话的模型': "The session's own model", '沿用终端会话的权限模式': 'The permission mode it was started with', '终端会话的模型由命令行自己的设置决定': 'A terminal session uses the model in its own settings', '终端会话的设置': 'The terminal session\'s settings', '启动方式': 'Started by', '终端里的命令行': 'The command line in a terminal',
+  '引擎体检': 'Engine health', '终端': 'Terminal', '终端里启动的会话': 'Started in a terminal', '沿用终端会话的模型': "The session's own model", '沿用终端会话的权限模式': 'The permission mode it was started with', '终端会话的设置': 'The terminal session\'s settings', '启动方式': 'Started by', '终端里的命令行': 'The command line in a terminal',
   '这个会话刚从这里发出过一条消息，还在跑': 'A message from here is still running in this session',
   '这个会话正在终端里执行，等工作台看到这一轮结束再发': 'This session is running in a terminal. Send again once the console sees that turn end',
   '工具': 'a tool',
@@ -607,6 +607,27 @@ const REPORTS: Record<string, string> = {
   'ChatGPT 对话在回复时不能插话，消息已排队，等这条回复结束再发': "A ChatGPT conversation can't take a message while it's replying. Your message is queued for when the reply ends.",
   '缺少会话标题或消息': 'The chat title or the message is missing',
   '没能在 Codex 桌面版的侧栏里找到这个聊天': "Couldn't find this chat in Codex's desktop sidebar", '在 Codex 桌面版里选了不在项目里，但项目没有切换过去': "Picked no project in Codex's desktop app, but it didn't switch",
+
+  // Grok Bot desktop (src/server/grok-bridge.ts, grok-desktop.swift / grok-desktop.cs)
+  'Grok Bot 桌面版没有可改的模型、推理强度或权限菜单，这次没有发送': "Grok Bot's desktop app has no model, effort, or permission menus, so nothing was sent",
+  'Grok Bot 桌面版还没有用量记录': "Grok Bot's desktop app has no usage record yet",
+  'Grok Bot 桌面版没有把这条消息记进目标会话（它可能进了别的已打开的聊天）': "Grok Bot's desktop app didn't record this message in the target chat (it may have gone into another open chat)",
+  'Grok Bot 桌面版没有收到这条消息': "Grok Bot's desktop app didn't pick up this message",
+  '没能在 Grok Bot 桌面版里发送': "Couldn't send in Grok Bot's desktop app",
+  '没能在运行中的这一轮插话': "Couldn't add a message to the running turn",
+  '没能回答 Grok Bot 桌面版里的卡片': "Couldn't answer the card in Grok Bot's desktop app",
+  '新建聊天需要第一条消息': 'A new chat needs a first message',
+  'Grok Bot 桌面版里没有出现新的聊天': "A new chat didn't appear in Grok Bot's desktop app",
+  'Grok Bot 侧栏里没有找到「New chat」': "Couldn't find New chat in the Grok Bot sidebar",
+  'Grok Bot 侧栏里没有找到「新建 Bot」': "Couldn't find New Bot in the Grok Bot sidebar",
+  '没能在 Grok Bot 里打开新聊天': "Couldn't open a new chat in Grok Bot",
+  'Grok Bot 没有排队中的「立即发送」按钮': "Grok Bot has no Send now button for a queued message",
+  '这一轮还在运行，Grok Bot 没有出现发送按钮，已改为排队': "This turn is still running and Grok Bot didn't show a Send button, so the message was queued",
+  '按了停止，但 Grok Bot 还在运行': 'Pressed Stop, but Grok Bot is still running',
+  'Grok Bot 桌面版没有在运行': "Grok Bot's desktop app isn't running",
+  'Grok Bot 桌面版还没有登录': "Grok Bot's desktop app is signed out",
+  '正在确认 Grok Bot 的执行结果': 'Waiting for Grok Bot to confirm the outcome.',
+  '所选模型没有这一档推理强度 · ': 'The selected model does not have this reasoning-effort level · ',
   // The Windows driver (src/server/native/uia-driver.cs)
 };
 const REPORT_PATTERNS: Array<[RegExp, (match: RegExpExecArray) => string]> = [

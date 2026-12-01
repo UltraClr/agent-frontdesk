@@ -1827,3 +1827,54 @@ test('when the desktop is closed and the CLI is signed in, create() starts a CLI
   emitClose!(0);
   assert.equal(get((await done).turn, 'status'), 'completed');
 });
+
+test('Claude: with the desktop closed a signed-in CLI reads as connected, and a resumed terminal session takes the picked model and effort', async t => {
+  const { EventEmitter } = await import('node:events');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-home-'));
+  const work = path.join(home, 'terminal-work');
+  const project = path.join(home, '.claude', 'projects', '-terminal-work');
+  fs.mkdirSync(work, { recursive: true });
+  fs.mkdirSync(project, { recursive: true });
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+
+  const id = 'b2c3d4e5-0000-4000-8000-000000000001';
+  fs.writeFileSync(path.join(project, `${id}.jsonl`), [
+    { type: 'user', uuid: 'u1', sessionId: id, timestamp: '2026-11-30T01:00:00Z', cwd: work, message: { role: 'user', content: [{ type: 'text', text: '终端里的提问' }] } },
+    { type: 'assistant', uuid: 'a1', sessionId: id, timestamp: '2026-11-30T01:00:02Z', cwd: work, message: { role: 'assistant', model: 'opus', content: [{ type: 'text', text: '收到' }], stop_reason: 'end_turn' } },
+  ].map(line => JSON.stringify(line)).join('\n'));
+
+  const desktop = fake<ClaudeDesktop>({ check: async () => ({ available: false, reason: 'Claude 桌面版没有在运行' }) });
+  const bridge = new ClaudeBridge({ home, desktopHome: macDesktopHome(home), env: {}, bin: '/bin/claude-test', desktop });
+  // Signed out: the closed desktop leaves the engine disconnected, as before.
+  bridge.auth = { at: Date.now(), loggedIn: false, error: '未登录' };
+  assert.deepEqual(await bridge.getStatus(), { connected: false, error: 'Claude 桌面版没有在运行' });
+  // Signed in (the cached answer, so no status command is run): reachable through the CLI.
+  bridge.auth = { at: Date.now(), loggedIn: true, error: '' };
+  assert.deepEqual(await bridge.getStatus(), { connected: true, via: 'cli', error: 'Claude 桌面版没有在运行' });
+  // Right after start the cache is cold: this read does not wait on the sign-in command, and the
+  // one it starts in the background makes the next read connected.
+  bridge.auth = null;
+  bridge.authStatus = () => (bridge.auth = { at: Date.now(), loggedIn: true, error: '' });
+  assert.deepEqual(await bridge.getStatus(), { connected: false, error: 'Claude 桌面版没有在运行' }, 'a cold cache is read as not connected, without blocking');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(await bridge.getStatus(), { connected: true, via: 'cli', error: 'Claude 桌面版没有在运行' }, 'the background check fills the cache');
+
+  const spawned: Array<{ args: string[]; cwd?: string }> = [];
+  bridge.spawnCli = ((args: string[], cwd?: string) => {
+    spawned.push({ args, cwd });
+    return Object.assign(new EventEmitter(), {
+      stdout: new EventEmitter(), stderr: new EventEmitter(),
+      stdin: { write: () => true, on: () => {}, end: () => {} }, kill: () => true,
+    });
+  }) as unknown as ClaudeBridge['spawnCli'];
+
+  bridge.sendMessage(id, { prompt: '换成 sonnet 再答一次', model: 'sonnet', reasoningEffort: 'high', attachments: [] });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(spawned.length, 1);
+  const args = must(spawned[0]).args;
+  assert.ok(args.includes('--resume') && args.includes(id), 'the session is resumed by the CLI');
+  assert.deepEqual(args.slice(args.indexOf('--model'), args.indexOf('--model') + 2), ['--model', 'sonnet'], 'the picked model goes to the CLI');
+  assert.deepEqual(args.slice(args.indexOf('--effort'), args.indexOf('--effort') + 2), ['--effort', 'high'], 'the picked effort goes to the CLI');
+  assert.ok(args.includes('--permission-prompt-tool'), 'tool questions still come back as cards');
+  bridge.dispose();
+});

@@ -84,8 +84,8 @@ export const setup: PluginSetup = ({ config, registerEngine, registerAsset }) =>
     coordinator: { groupProject: true, groupMember: {}, ...(config.codexHome ? { root: config.codexHome } : {}), prepare: (cwd, prompt) => bridge.prepareCoordinator(cwd, prompt),
       nameNewSession: (id, title) => bridge.setThreadName(id, title),
       catalog: cwd => bridge.coordinationCatalog(cwd),
-      read: async id => {
-        try { return await bridge.getThread(id); }
+      read: async (id, receipt) => {
+        try { return await bridge.coordinationHistory(id, receipt); }
         catch (error) {
           if (error instanceof Error && /^(thread not loaded|no rollout found for thread|thread not found)\b/i.test(error.message)) {
             throw Object.assign(error, { status: 404 });

@@ -199,7 +199,18 @@ function setUpMarked() {
       const match = MATH_INLINE.exec(src); if (match) return { type: 'mathInline', raw: match[0], tex: match[1] }; return undefined;
     }, renderer: token => mathSlot(String(token['tex']), !!token['display']) },
   ];
-  marked.use({ extensions: [...math, writingExtension, ...directiveExtensions] });
+  // GFM in marked 15 also strikes through a single "~", so "~15m" and "+16~25pp" draw a line
+  // through the words between them. Only the explicit "~~" form is a deletion.
+  marked.use({
+    tokenizer: {
+      del(src) {
+        const cap = /^(~~)(?=[^\s~])((?:\\.|[^\\])*?(?:\\.|[^\s~\\]))~~(?=[^~]|$)/.exec(src);
+        if (!cap?.[2]) return undefined;
+        return { type: 'del', raw: cap[0], text: cap[2], tokens: this.lexer.inlineTokens(cap[2]) };
+      },
+    },
+    extensions: [...math, writingExtension, ...directiveExtensions],
+  });
 }
 /** The math a reply holds, as the page reads it: each formula's TeX and whether it is shown on a line of its own. */
 export function mathIn(text: string): Array<{ tex: string; display: boolean }> {

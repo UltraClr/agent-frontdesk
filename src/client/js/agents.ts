@@ -80,7 +80,9 @@ export function agentNote(entry: AgentEntry, { view, statuses }: Pick<AgentRowOp
   if (entry.enabled) {
     const status = statuses[entry.id];
     if (!status) return { text: t('已启用'), tone: 'on' };
-    if (status.connected) return { text: t('已启用 · 桌面版已连接'), tone: 'on' };
+    if (status.connected) return status.via === 'cli'
+      ? { text: t('已启用 · 桌面版没开，通过 CLI 连接'), tone: 'on' }
+      : { text: t('已启用 · 桌面版已连接'), tone: 'on' };
     return { text: status.error ? t('已启用 · 桌面版没连上：{reason}', { reason: say(status.error) }) : t('已启用 · 桌面版没连上'), tone: 'warn' };
   }
   if (entry.installed === true) return { text: t('未启用 · 这台电脑上有它的桌面版'), tone: 'off' };

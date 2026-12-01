@@ -535,6 +535,8 @@ export interface BridgeConfig {
   settingsFile: string;
   coordinatorProfile?: string;
   workbuddyHome?: string;
+  grokHome?: string;
+  grokApp?: string;
   dshHome?: string;
   dshBridgeFile?: string;
   dshAppIcon?: string;

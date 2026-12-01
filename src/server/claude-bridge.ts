@@ -894,10 +894,26 @@ class ClaudeBridge {
     } catch (err) { this.auth = { at: Date.now(), loggedIn: false, error: /not logged|login/i.test(String(errorField(err, 'stdout') || messageOf(err))) ? loggedOut(this.bin) : `无法确认 Claude Code 登录状态：${messageOf(err).split('\n')[0]}` }; }
     return this.auth;
   }
-  // Connected means the desktop app can take messages from here: that is the only way they go.
+  // Connected means messages can go from here. The desktop app is the usual way, but a signed-in
+  // CLI also takes them: terminal sessions resume through it and a new chat falls back to it.
   async getStatus(): Promise<EngineStatus> {
     const state = await this.desktop.check(), stale = this.desktop.staleControls?.() ?? [], park = this.desktop.parkTrouble?.();
-    return { connected: state.available, error: state.available ? undefined : state.reason, ...(stale.length ? { stale } : {}), ...(park ? { park: { command: park.command, issues: park.issues, at: park.at } } : {}) };
+    if (state.available) return { connected: true, ...(stale.length ? { stale } : {}), ...(park ? { park: { command: park.command, issues: park.issues, at: park.at } } : {}) };
+    // The desktop is closed but the CLI is signed in: reachable through it. `error` still names
+    // what is off (the desktop), so the console can say how this engine is connected.
+    if (this.cliReadyCached()) return { connected: true, via: 'cli', error: state.reason };
+    // A cold sign-in cache (right after start) says nothing yet: fill it in the background so the
+    // next read knows, without making this one wait on the command.
+    this.warmAuth();
+    return { connected: false, error: state.reason };
+  }
+  // Fills the sign-in cache off the request path, one at a time: `claude auth status` blocks the
+  // server while it runs, so a status read never waits for it, it only reads what is cached.
+  private authWarming = false;
+  private warmAuth(): void {
+    if (!this.bin || this.authWarming || (this.auth && Date.now() - this.auth.at < 60000)) return;
+    this.authWarming = true;
+    setImmediate(() => { try { this.authStatus(); } catch { /* the cache just stays cold */ } finally { this.authWarming = false; } });
   }
   async getModels(): Promise<Model[]> {
     if (this.modelCache && Date.now() - this.modelCache.at < 10 * 60000) return this.modelCache.models;
@@ -914,6 +930,10 @@ class ClaudeBridge {
     return usageOf(results['get_usage']);
   }
   private cliReady(): boolean { return !!this.bin && this.authStatus().loggedIn; }
+  // The same answer without running `claude auth status`: that command blocks the server for up
+  // to eight seconds, and the status route is read every few seconds. Only the cached result
+  // (filled by the models/usage routes) counts here; a stale absence just reads as "not connected".
+  private cliReadyCached(): boolean { return !!this.bin && this.auth?.loggedIn === true; }
   async sendBlockedReason(id?: string | null): Promise<string | undefined> {
     // A session the CLI started is resumed by the CLI itself: the desktop need not be running.
     if (id && this.isTerminal(id)) return this.bin ? '' : NO_CLI;
@@ -1175,7 +1195,12 @@ class ClaudeBridge {
     // command line takes any more; it is the one that prompts.
     const recorded = parsed?.permissionMode || '';
     const mode = CLI_MODES.has(recorded) ? recorded : recorded === 'default' ? 'manual' : 'manual';
-    try { this.runCli(id, ['--resume', id, '--permission-mode', mode, '--permission-prompt-tool', 'stdio'], parsed?.cwd, input, emitter); }
+    // The model and effort picked in the console go to the CLI as they do for a new chat: the
+    // resumed session then runs this turn with them, and records them for the next read.
+    const args = ['--resume', id, '--permission-mode', mode, '--permission-prompt-tool', 'stdio'];
+    if (input.model) args.push('--model', input.model);
+    if (input.reasoningEffort) args.push('--effort', input.reasoningEffort);
+    try { this.runCli(id, args, parsed?.cwd, input, emitter); }
     catch (err) { emitter.emit('error', new Error(messageOf(err))); }
   }
 

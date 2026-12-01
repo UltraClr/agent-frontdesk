@@ -1,0 +1,32 @@
+/* Grok Bot colours, as variables of the shared kit only (no copied kit styles). */
+html[data-engine="grok"] {
+  --kit-accent: #111111;
+  --kit-blue: #111111;
+  --kit-side: #f6f6f6;
+  --kit-bg: #ffffff;
+  --kit-bubble: #f2f2f2;
+  --kit-select: #ebebeb;
+  --kit-hover: #f5f5f5;
+}
+html[data-engine="grok"][data-theme="dark"] {
+  --kit-accent: #e8e8e8;
+  --kit-blue: #e8e8e8;
+  --kit-side: #161616;
+  --kit-bg: #0f0f0f;
+  --kit-bubble: #232323;
+  --kit-select: #2a2a2a;
+  --kit-hover: #1c1c1c;
+  --kit-rule: #2a2a2a;
+}
+@media (prefers-color-scheme: dark) {
+  html[data-engine="grok"]:not([data-theme="light"]) {
+    --kit-accent: #e8e8e8;
+    --kit-blue: #e8e8e8;
+    --kit-side: #161616;
+    --kit-bg: #0f0f0f;
+    --kit-bubble: #232323;
+    --kit-select: #2a2a2a;
+    --kit-hover: #1c1c1c;
+    --kit-rule: #2a2a2a;
+  }
+}

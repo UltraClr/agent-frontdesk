@@ -62,6 +62,8 @@ function loadConfig(env: NodeJS.ProcessEnv = process.env): BridgeConfig {
     // What the person chose in the console (which agents are on). Local to this checkout, not committed.
     settingsFile: env.BRIDGE_SETTINGS_FILE || path.join(ROOT, '.frontdesk.json'),
     workbuddyHome: env.WORKBUDDY_HOME,
+    grokHome: env.GROK_HOME,
+    grokApp: env.GROK_APP,
     dshHome: env.DSH_HOME || path.join(home, '.dsh'),
     dshBridgeFile: env.DSH_FRONTDESK_BRIDGE_FILE,
     dshAppIcon: env.DSH_APP_ICON,

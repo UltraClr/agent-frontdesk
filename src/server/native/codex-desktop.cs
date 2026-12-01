@@ -44,12 +44,39 @@ namespace Frontdesk.Driver
 
         // ---- Codex's own controls, named in profiles/codex.json ----
         static string NormModel(string text) { return (text ?? "").ToLowerInvariant().Replace("-", " ").Trim(); }
+        // The catalog calls a custom model "GPT-6.2 Sol · ReeliverseAPI 3". The desktop menu often
+        // drops the provider, and sometimes the "GPT-" as well ("6.2 Sol"). Longer names first.
+        static List<string> ModelNames(string model)
+        {
+            string full = NormModel(model);
+            var names = new List<string> { full };
+            string[] parts = full.Split(new[] { " · " }, StringSplitOptions.None);
+            string core = parts[0].Trim();
+            string provider = parts.Length > 1 ? string.Join(" · ", parts, 1, parts.Length - 1) : "";
+            if (core.Length > 0 && !names.Contains(core)) names.Add(core);
+            if (core.StartsWith("gpt ", StringComparison.Ordinal))
+            {
+                string shortName = core.Substring(4).Trim();
+                if (shortName.Length > 0 && !names.Contains(shortName)) names.Add(shortName);
+                if (provider.Length > 0)
+                {
+                    string withProvider = shortName + " · " + provider;
+                    if (!names.Contains(withProvider)) names.Add(withProvider);
+                }
+            }
+            return names;
+        }
+        static bool RowIs(string label, string model) { return ModelNames(model).Contains(NormModel(label)); }
         static Node CodexModelMenu() { return Find("modelMenu"); }
         // "Change project: <name>" while the page has a project, "Choose project" while it has none.
         static Node ProjectMenu() { return Find("projectMenu") ?? Find("projectChooser"); }
         // What the closed model button says: "<model> <effort>", e.g. "GPT-6 Sol Medium".
         static string ShownLabel() { Node m = CodexModelMenu(); return m == null ? "" : m.Name; }
-        static bool ShowsModel(string model) { string shown = NormModel(ShownLabel()), want = NormModel(model); return shown == want || shown.StartsWith(want + " ", StringComparison.Ordinal); }
+        static bool ShowsModel(string model)
+        {
+            string shown = NormModel(ShownLabel());
+            return ModelNames(model).Any(want => shown == want || shown.StartsWith(want + " ", StringComparison.Ordinal));
+        }
         static bool ShowsEffort(string label) { return ShownLabel().EndsWith(" " + label, StringComparison.Ordinal); }
         // The model menu's "Select model" row, found by what the page declares for it, else by name.
         static Node SelectModelRow() { return Find("selectModelRow") ?? Item(Setting("selectModelItem")); }
@@ -150,7 +177,7 @@ namespace Frontdesk.Driver
             if (select == null) return stop(new[] { "no_model_menu", "Codex 桌面版的模型菜单里找不到选模型的入口" });
             Press(select);
             Node choice = null;
-            Until(2.4, () => (choice = ModelRows().FirstOrDefault(n => NormModel(Label(n)) == NormModel(model))) != null);
+            Until(2.4, () => (choice = ModelNames(model).Select(want => ModelRows().FirstOrDefault(n => NormModel(Label(n)) == want)).FirstOrDefault(n => n != null)) != null);
             if (choice == null) return stop(new[] { "model_unavailable", "Codex 桌面版的模型菜单里没有 " + model });
             Press(choice);
             // Picked from behind, the menu goes back to its first page and stays open (Collapse does

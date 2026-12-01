@@ -382,7 +382,9 @@ function renderDock() {
     // (Reachable, but the desktop app has changed under the console's description of it: some
     // controls are found by their names only, which another language of the desktop would not have.)
     const stale = reach?.connected ? reach.stale ?? [] : [];
-    const link = !reach ? null : reach.connected ? stale.length ? { kind: 'limited', text: t('桌面版界面有改动') } : { kind: 'on', text: t('引擎已就绪') } : reach.error ? { kind: 'limited', text: t('仅可查看历史') } : { kind: 'off', text: t('引擎未连接') };
+    const link = !reach ? null : reach.connected ? stale.length ? { kind: 'limited', text: t('桌面版界面有改动') }
+      : reach.via === 'cli' ? { kind: 'on', text: t('已通过 CLI 连接') } : { kind: 'on', text: t('引擎已就绪') }
+      : reach.error ? { kind: 'limited', text: t('仅可查看历史') } : { kind: 'off', text: t('引擎未连接') };
     // (Windows: the last time the console worked the app's window from behind, the window did not come back where it was.)
     const misplaced = reach?.park?.issues.includes('placement') ? t('上次在后台操作后，窗口没有回到原位') : '';
     const reachNote = reach?.error ? say(reach.error) : [stale.length ? t('{n} 个控件的认法要更新：{keys}', { n: stale.length, keys: stale.join(', ') }) : '', misplaced].filter(Boolean).join(' · ');
@@ -601,13 +603,13 @@ function renderHeader() {
 function renderModels() {
   const current = $('model').value;
   const models = state.models[state.engine] || [];
-  // A session started by the CLI runs with the model in its own settings: the console does not pick
-  // it for that session, and says so instead of offering a choice that would do nothing.
+  // A session started by the CLI is resumed by the CLI, which takes the model and effort picked
+  // here for that turn: so they are offered as for any other chat.
   const terminal = !!state.session?.metadata?.terminal;
   $('model').innerHTML = `<option value="">${t(terminal ? '沿用终端会话的模型' : '桌面端默认模型')}</option>${models.map(model => `<option value="${escape(model.id)}" data-hint="${escape(model.hint || '')}" data-description="${escape(model.description || '')}">${escape(model.name)}</option>`).join('')}`;
   if (models.some(model => model.id === current)) $('model').value = current;
-  $('model').disabled = terminal || !models.length || !capsOf().models;
-  $('model').title = terminal ? t('终端会话的模型由命令行自己的设置决定') : models.length ? t('选择下一次任务的模型') : t('使用引擎自身的默认模型');
+  $('model').disabled = !models.length || !capsOf().models;
+  $('model').title = models.length ? t('选择下一次任务的模型') : t('使用引擎自身的默认模型');
   renderEffort(); renderPermissions();
 }
 // Permission modes the engine declares (plugin `permissionModes`); "" keeps the desktop's setting.
@@ -668,8 +670,8 @@ function renderControls() {
   const source = state.dictation?.label || voice.label;
   $('dictate').title = dictating ? t('结束语音输入') : voice.label ? `${t('语音输入 ·')} ${voice.label}` : `${t('语音输入不可用：')}${voice.why}`;
   $('prompt').disabled = (!!blocked && !setupDraft) || state.loading || !state.ready || state.creating;
-  // A terminal session runs with the model in its own settings: not pickable here.
-  $('model').disabled = !!blocked || !!state.session?.metadata?.terminal || !(state.models[state.engine] || []).length || !capsOf().models;
+  // A terminal session takes the model picked here through the CLI on resume, like any other chat.
+  $('model').disabled = !!blocked || !(state.models[state.engine] || []).length || !capsOf().models;
   // No models to pick from: say why where the engine's usage says (Claude: its CLI is not signed in).
   const why = (state.models[state.engine] || []).length ? '' : state.usage[state.engine]?.reason || '';
   if (why) $('model').title = say(why);
