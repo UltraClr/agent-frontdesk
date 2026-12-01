@@ -105,6 +105,15 @@
       "role": "AXGroup",
       "class": "dframe-sidebar"
     },
+    "sidebarToggle": {
+      "role": "AXButton",
+      "keys": "Meta+b",
+      "inside": "sidebar"
+    },
+    "sidebarBody": {
+      "role": "AXGroup",
+      "class": "dframe-sidebar-body"
+    },
     "moreSessions": {
       "role": "AXButton",
       "prefix": "Show ",
@@ -114,6 +123,14 @@
     "nestedSessions": {
       "role": "AXButton",
       "prefix": "Show nested sessions",
+      "inside": "sidebar"
+    },
+    "sessionSections": {
+      "roles": [
+        "AXButton",
+        "AXPopUpButton"
+      ],
+      "class": "group/label",
       "inside": "sidebar"
     },
     "chatPane": [
@@ -146,6 +163,10 @@
       "role": "AXWebArea",
       "url": "https://claude.ai/epitaxy"
     },
+    "chatPanel": {
+      "role": "AXGroup",
+      "class": "epitaxy-chat-panel"
+    },
     "composerDock": {
       "role": "AXGroup",
       "class": "group/approval-dock"
@@ -175,7 +196,8 @@
       },
       {
         "role": "AXTextArea",
-        "prefix": "Prompt"
+        "prefix": "Prompt",
+        "inside": "chatPanel"
       }
     ],
     "send": [
@@ -186,7 +208,8 @@
       },
       {
         "role": "AXButton",
-        "name": "Send"
+        "name": "Send",
+        "inside": "chatPanel"
       }
     ],
     "stop": [
@@ -197,7 +220,8 @@
       },
       {
         "role": "AXButton",
-        "name": "Stop"
+        "name": "Stop",
+        "inside": "chatPanel"
       }
     ],
     "cancel": {

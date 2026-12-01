@@ -32,6 +32,9 @@
 // close, show, …); what Claude calls its controls is data, in src/server/native/profiles/claude.json.
 
 // ---- Claude's own controls, named in src/server/native/profiles/claude.json ----
+// (Its ways by name, "Prompt", "Send" and "Stop", look only inside the session's own panel, the
+// profile's "chatPanel": a side chat open beside the session has a composer and a Send of its own,
+// and with the session's composer empty that Send was the only one on the page.)
 func prompt() -> AXUIElement? { find("composer") }
 func button(_ name: String) -> AXUIElement? { find(["Send": "send", "Stop": "stop", "Cancel": "cancel"][name] ?? name) }
 

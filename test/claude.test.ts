@@ -206,14 +206,18 @@ test('Claude: desktop index drives the list, groups and the reason sending is bl
   fs.mkdirSync(index, { recursive: true }); fs.mkdirSync(project, { recursive: true });
   const write = (local: string, cli: string, extra: object) => fs.writeFileSync(path.join(index, `local_${local}.json`), JSON.stringify({ sessionId: `local_${local}`, cliSessionId: cli, cwd: '/work', title: `T-${local}`, model: 'claude-opus-5-5', effort: 'medium', permissionMode: 'auto', lastActivityAt: 1000, lastTurnEdgeAt: 10, latestUserFrameAt: 5, ...extra }));
   write('parent', 'p-1', {}); write('child', 'c-1', { spawnedFrom: { sessionId: 'local_parent' }, latestUserFrameAt: 20 }); write('empty', 'e-1', {});
+  // A side chat (the desktop's "btw"): a tab in its session's Side chat pane, not a row of the sidebar.
+  write('aside', 'b-1', { spawnedFrom: { sessionId: 'local_parent', sideSession: true, btw: true } });
   fs.writeFileSync(path.join(home, 'Library/Application Support/Claude/claude_desktop_config.json'), JSON.stringify({ preferences: { epitaxyPrefs: { 'dframe-group-scopes': { 'acct/org': { groups: [{ id: 'g1', name: '中控台' }], assignments: { 'code:local_parent': 'g1' } } } } } }));
-  for (const id of ['p-1', 'c-1']) fs.writeFileSync(path.join(project, `${id}.jsonl`), [human('u', 'hi'), say('a', 'hello')].map(r => JSON.stringify(r)).join('\n'));
+  for (const id of ['p-1', 'c-1', 'b-1']) fs.writeFileSync(path.join(project, `${id}.jsonl`), [human('u', 'hi'), say('a', 'hello')].map(r => JSON.stringify(r)).join('\n'));
   fs.writeFileSync(path.join(project, 'e-1.jsonl'), '');
   const desktop = fake<ClaudeDesktop>({ check: async () => ({ available: true }) });
   const bridge = new ClaudeBridge({ home, desktopHome: macDesktopHome(home), env: {}, bin: '/bin/claude-test', desktop });
   bridge.auth = { at: Date.now(), loggedIn: true, error: '' };
   const sessions = bridge.list();
-  assert.deepEqual(sessions.map(s => s.id).sort(), ['c-1', 'p-1'], 'never-used sessions are hidden');
+  assert.deepEqual(sessions.map(s => s.id).sort(), ['b-1', 'c-1', 'p-1'], 'never-used sessions are hidden');
+  assert.equal(must(sessions.find(s => s.id === 'b-1')).metadata.parentId, 'p-1', 'a side chat is listed under its session');
+  assert.match(String(await bridge.sendBlockedReason('b-1')), /^这是「T-parent」里的侧聊，Claude 桌面版的侧栏里没有它/, 'and cannot be sent to: the helper has no row to bring it up by');
   const child = must(sessions.find(s => s.id === 'c-1'));
   assert.equal(child.metadata.parentId, 'p-1'); assert.equal(child.metadata.group?.name, '中控台'); assert.equal(child.status, 'busy');
   assert.equal(at(child.metadata.recentMessages, 0).preview, 'hello');
@@ -1496,13 +1500,42 @@ test('Claude: a session is told apart from another of the same title by the addr
   const driver = fs.readFileSync(path.join(__dirname, '../src/server/native/ax-driver.swift'), 'utf8');
   const flow = fs.readFileSync(path.join(__dirname, '../src/server/native/claude-desktop.swift'), 'utf8');
   const profile = JSON.parse(fs.readFileSync(path.join(__dirname, '../src/server/native/profiles/claude.json'), 'utf8'));
-  // The page is at /epitaxy/local_<id>; the sidebar's rows are plain buttons with only the title.
+  // The page is at /epitaxy/local_<id>; the sidebar's rows carry only the title (buttons at first,
+  // links since: either is a row, a link only inside the sidebar, where no reply's link can be taken for one).
   assert.equal(profile.sessionAddress, '/epitaxy/{localId}');
   assert.equal(profile.sessionRowsBy, 'title');
   assert.equal(profile.sessionLink.replace(/^claude:\/\/claude\.ai/, ''), profile.sessionAddress, 'the link opens the address the page then shows');
   // Each row with the title is pressed until the page's address is this session's, then the link; else not shown.
   assert.match(driver, /if !at\.isEmpty && setting\("sessionRowsBy"\) == "title" \{/);
   assert.match(driver, /let rows = titledRows\(title\)/);
+  assert.match(driver, /let links = find\("sidebar"\)\.map \{ within\(\$0\) \{ role\(\$0\) == "AXLink" && label\(\$0\)\.hasPrefix\(title\) \} \} \?\? \[\]/);
+  assert.match(driver, /let rows = every \{ role\(\$0\) == "AXButton" && label\(\$0\)\.hasPrefix\(title\) \} \+ links/);
+  const windows = fs.readFileSync(path.join(__dirname, '../src/server/native/uia-driver.cs'), 'utf8');
+  assert.match(windows, /\(RoleIs\(n, "AXButton"\) \|\| \(box != null && RoleIs\(n, "AXLink"\)\)\) && Label\(n\)\.StartsWith\(title, StringComparison\.Ordinal\)/);
+  assert.ok(profile.locators.sidebar, 'the links are looked for inside the sidebar');
+  // A section the person keeps folded draws no rows: unfolded, looked through, and folded again.
+  assert.match(driver, /for name in findAll\("sessionSections"\)\.filter\(\{ !expanded\(\$0\) \}\)\.map\(label\) \{/);
+  assert.match(driver, /let found = byRows\(\) \|\| unfolded\(\)\n\s+if let open = heading\(\), expanded\(open\) \{ press\(open\)/);
+  assert.match(windows, /foreach \(string name in FindAll\("sessionSections"\)\.Where\(n => !Expanded\(n\)\)/);
+  assert.deepEqual(profile.locators.sessionSections, { roles: ['AXButton', 'AXPopUpButton'], class: 'group/label', inside: 'sidebar' });
+  // A sidebar folded away holds no rows, no New button and no mode switch: opened first, folded again after.
+  assert.deepEqual(profile.locators.sidebarToggle, { role: 'AXButton', keys: 'Meta+b', inside: 'sidebar' });
+  assert.deepEqual(profile.locators.sidebarBody, { role: 'AXGroup', class: 'dframe-sidebar-body' });
+  assert.match(driver, /if args\.first != "chat-status", sidebarFolded\(\), let toggle = find\("sidebarToggle"\) \{\n  press\(toggle\)/);
+  assert.match(driver, /afterExit = \{ if !sidebarFolded\(\), let toggle = find\("sidebarToggle"\) \{ press\(toggle\)/);
+  assert.ok(driver.indexOf('if args.first != "chat-status", sidebarFolded()') < driver.indexOf('if !spaceSpec.isEmpty, let command = args.first {'), 'before the mode is looked at: its switch is in the sidebar');
+  assert.match(driver, /if let last = afterExit \{ afterExit = nil; last\(\) \}/);
+  // A side chat open beside the session has a composer and a Send of its own: the ways that go by
+  // a name look only inside the session's own panel.
+  assert.deepEqual(profile.locators.chatPanel, { role: 'AXGroup', class: 'epitaxy-chat-panel' });
+  for (const key of ['composer', 'send', 'stop']) assert.equal(profile.locators[key].at(-1).inside, 'chatPanel', `${key} by its name`);
+  // With the screen locked there is no window to read: said at once, by `check` and by every command.
+  assert.match(driver, /if args\.first == "check" \{ out\(\["ok": true, "trusted": AXIsProcessTrusted\(\), "running": app != nil, "locked": screenLocked\(\)\]\) \}/);
+  assert.match(driver, /if screenLocked\(\) \{ fail\("locked", /);
+  assert.match(driver, /where !CFEqual\(c, appRoot\) \{ if walk\(c, depth \+ 1, visit\)/);
+  const locked = new __claude_desktop.ClaudeDesktop({ platform: 'darwin', warmEveryMs: 0, runner: async () => ({ ok: true, trusted: true, running: true, locked: true }) });
+  locked.binary = '/bin/helper';
+  assert.deepEqual(await locked.check(), { available: false, reason: '这台电脑锁屏了，Claude 桌面版的界面读不到：解锁后再试', code: 'locked' });
   // Rows folded away are unfolded in place; the deep link, which brings the desktop to the front, is
   // only for the commands that bring it there anyway (the person asked to be taken to it).
   assert.match(driver, /var mayFront: Bool \{ \["open-file", "show-session"\]\.contains\(args\.first \?\? ""\) \}/);

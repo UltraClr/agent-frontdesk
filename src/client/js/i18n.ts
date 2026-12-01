@@ -722,6 +722,8 @@ const REPORT_PATTERNS: Array<[RegExp, (match: RegExpExecArray) => string]> = [
   [/^这组问题要在 (.+) 桌面端回答$/, match => `Answer these in the ${match[1]} desktop app`],
   [/^(.+) 有问题要问你$/, match => `${match[1]} has a question for you`],
   [/^没能在(.+)里打开这个会话$/, match => `Couldn't open this chat in ${owner(match[1])} desktop app`],
+  [/^这台电脑锁屏了，(.+)的界面读不到：解锁后再试$/, match => `This computer's screen is locked, so ${owner(match[1])} desktop app can't be reached. Unlock it and try again.`],
+  [/^这是「(.*)」里的侧聊，Claude 桌面版的侧栏里没有它，工作台没法把消息交给它：请在桌面版里那个会话的侧聊面板里接着聊$/, match => `This is a side chat of "${match[1]}". Claude's desktop app doesn't list it in the sidebar, so the console can't hand it a message. Continue it in that chat's Side chat pane on desktop.`],
   [/^(.+)里没有在等回答的这个问题$/, match => `${owner(match[1])} desktop app isn't waiting on this question`],
   [/^(.+)的这个问题里没有「(.*)」这个选项$/, match => `That question in ${owner(match[1])} desktop app has no option "${match[2]}"`],
   [/^(.+)的问题卡片上没有找到提交按钮$/, match => `No submit button on the question card in ${owner(match[1])} desktop app`],
