@@ -105,42 +105,95 @@ func applySettings() throws -> [String] {
       // The slider's status names a level its own way ("Standard" for the button's "Medium").
       let step = effortSteps[label] ?? label
       guard open(menu), let power = powerRow() else { throw Stop(code: "no_effort_menu", message: "没能打开 Codex 桌面版的推理强度滑块") }
-      focus(power); wait(0.2)
-      // "GPT-6.1 Sol Extended, 3 of 5.": the level's name, then its place. In another language the
-      // line reads otherwise but still ends in those two numbers, the place being the smaller.
-      func at() -> (name: String, index: Int, count: Int)? {
-        let status = effortStatus()
+      // What the slider's status last said. It is a live region: the desktop says the slider's place
+      // when the menu opens and after each step, and a moment later the line is empty again. It is
+      // read as it comes (for up to a second), never once after a fixed pause.
+      var said: String = ""
+      func announcement() -> String { for _ in 0..<10 { let status = effortStatus(); if !status.isEmpty { return status }; wait(0.1) }; return "" }
+      let opened = announcement()
+      // "GPT-6.1 Sol Extended, 3 of 5.", "6.2 Astra 极高，第 4 项，共 6 项。": the level's name, then
+      // its place. In another language the line reads otherwise, but its last two numbers are the
+      // place and the count.
+      // A slider names a level by the longest of the profile's words it ends with ("Extra High",
+      // not the "High" inside it), and one model's slider may name the level by the button's own
+      // word ("High") where another's names it "Extended": either is the level.
+      let words = Set(effortNames.values).union(effortSteps.values)
+      func named(_ full: String) -> String? { words.filter { full.hasSuffix(" " + $0) }.max { $0.count < $1.count } }
+      func at(_ status: String) -> (name: String, index: Int, count: Int)? {
         trace("slider says \(status)")
+        guard !status.isEmpty else { return nil }
+        said = status
         if let match = status.range(of: #", (\d+) of (\d+)\.?$"#, options: .regularExpression) {
           let numbers = status[match].split(whereSeparator: { !$0.isNumber }).compactMap { Int($0) }
           let level = String(status[..<match.lowerBound]).components(separatedBy: " ").last ?? ""
-          let full = String(status[..<match.lowerBound])
-          if numbers.count == 2 { return (full.hasSuffix(" " + step) ? step : level, numbers[0], numbers[1]) }
+          if numbers.count == 2 { return (named(String(status[..<match.lowerBound])) ?? level, numbers[0], numbers[1]) }
         }
         let numbers = status.split(whereSeparator: { !($0.isASCII && $0.isNumber) }).compactMap { Int($0) }.suffix(2)
         guard numbers.count == 2, let low = numbers.min(), let high = numbers.max(), low >= 1 else { return nil }
         return ("", low, high)
       }
-      guard let start = at() else { throw Stop(code: "no_effort_menu", message: "读不到 Codex 桌面版推理强度滑块的位置") }
-      // A status that names its level in none of the profile's words is read by the level's place
-      // alone, and only on a slider with as many places as the console has levels: a model with
-      // fewer has left some out, and which ones the numbers do not say.
-      let words = Set(effortNames.values).union(effortSteps.values)
-      let place = effortOrder.firstIndex(of: effort).map { $0 + 1 }
-      let byPlace = !words.contains(start.name) && place != nil && start.count == effortOrder.count
-      func there() -> Bool { guard let now = at() else { return false }; return byPlace ? now.index == place : now.name == step }
+      func position() -> (name: String, index: Int, count: Int)? { at(announcement()) }
+      // The slider row itself holds the keyboard focus once the menu opens, and it is left there:
+      // set again over the accessibility tree, the focus goes to the button the menu hangs from,
+      // and no arrow key reaches the slider. Only a row that is not focused is set, and checked.
+      func hold() -> Bool {
+        if focused(power) { return true }
+        for _ in 0..<3 { focus(power); wait(0.2); if focused(power) { return true } }
+        return false
+      }
+      // What was said when the menu opened, else what one step makes the desktop say.
+      var start = at(opened) ?? position()
+      if start == nil { _ = hold(); key(.left); wait(0.25); start = position() }
+      if start == nil { key(.right); wait(0.25); start = position() }
+      guard let start else { throw Stop(code: "no_effort_menu", message: "读不到 Codex 桌面版推理强度滑块的位置") }
+      // A level is found by its place whenever the slider has as many places as the model has
+      // levels, whatever language the desktop names them in; else by its name in the profile's
+      // words. The levels are the ones the console sent (--efforts, lowest first), else the profile's.
+      let listed = (wanted["efforts"] ?? "").split(separator: ",").map { String($0) }.filter { !$0.isEmpty }
+      let order = listed.isEmpty ? effortOrder : listed
+      let target = order.firstIndex(of: effort).map { $0 + 1 }
+      let byPlace = target != nil && start.count == order.count
+      func matches(_ now: (name: String, index: Int, count: Int)) -> Bool { byPlace ? now.index == target : now.name == step || now.name == label }
+      // One arrow key and what the slider then says. A key that landed elsewhere brings no new
+      // announcement (the last one is cleared a moment after it was made), so the row is held on
+      // to and the key is pressed again, twice at most.
+      func nudge(_ code: Key) -> (name: String, index: Int, count: Int)? {
+        for _ in 0..<3 { _ = hold(); key(code); wait(0.25); if let now = position() { return now } }
+        return nil
+      }
+      var last = start
       let was = start.index
-      // Down to the first level, then up one at a time until the status names the one wanted.
-      var found = there()
-      if !found { for _ in 0..<start.index { key(.left); wait(0.25) }; found = there() }
-      for _ in 0..<start.count where !found { key(.right); wait(0.3); found = there() }
-      let moved = at()?.index != was
+      var found = matches(start)
+      if byPlace {
+        // Straight to the level's place, one step at a time, each step confirmed by what it says.
+        var stalled = 0
+        for _ in 0..<start.count where !found {
+          guard let now = nudge(last.index < (target ?? last.index) ? .right : .left) else { break }
+          stalled = now.index == last.index ? stalled + 1 : 0
+          last = now; found = matches(now)
+          if stalled >= 2 { break }
+        }
+      } else {
+        // Down to the first level, then up one at a time until the status names the one wanted.
+        for _ in 0..<start.index where !found { if let now = nudge(.left) { last = now; found = matches(now) } }
+        for _ in 0..<start.count where !found { if let now = nudge(.right) { last = now; found = matches(now) } }
+      }
+      guard found else { throw Stop(code: "effort_not_moved", message: "没能在 Codex 桌面版里把推理强度调到「\(label)」：方向键没有移动它的滑块") }
+      let moved = last.index != was
       close(menu)
-      // The closed button names the level too, in the desktop's language: it has to agree where it
-      // speaks the profile's words, and where it does not the slider's own status is the evidence.
+      // The closed button names the level too, in the profile's words, or in the desktop's own
+      // where those are the ones the status used ("<model> <level>", both). Elsewhere the status
+      // and the button may name one level differently ("深度" and "高"), so where the button speaks
+      // none of the profile's words the menu is opened once more, and says where the slider was left.
       func worded() -> Bool { effortNames.values.contains { shows(effort: $0) } }
-      for _ in 0..<8 { if shows(effort: label) || !worded() { break }; wait(0.2) }
-      guard found, shows(effort: label) || !worded() else { throw Stop(code: "effort_not_set", message: "Codex 桌面版里这个模型没有「\(label)」这一档推理强度") }
+      func agrees() -> Bool { !said.isEmpty && !shownLabel().isEmpty && said.hasPrefix(shownLabel()) }
+      for _ in 0..<8 { if shows(effort: label) || agrees() { break }; wait(0.2) }
+      var settled = shows(effort: label) || agrees()
+      if !settled, !worded(), open(menu) {
+        defer { close(menu) }
+        settled = at(announcement()).map(matches) ?? false
+      }
+      guard found, settled else { throw Stop(code: "effort_not_set", message: "Codex 桌面版里这个模型没有「\(label)」这一档推理强度") }
       if moved { changed.append("effort") }
     }
   }

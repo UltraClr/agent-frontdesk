@@ -324,7 +324,7 @@ namespace Frontdesk.Driver
             for (int i = 0; i < argv.Length; i++)
             {
                 string a = argv[i];
-                if ((a == "--model" || a == "--effort" || a == "--mode" || a == "--space") && i + 1 < argv.Length) { wanted[a.Substring(2)] = argv[++i]; continue; }
+                if ((a == "--model" || a == "--effort" || a == "--efforts" || a == "--mode" || a == "--space") && i + 1 < argv.Length) { wanted[a.Substring(2)] = argv[++i]; continue; }
                 if (a == "--previous" && i + 1 < argv.Length) { parkedPrevious = argv[++i]; continue; }
                 if (a == "--stay") { staying = true; continue; }
                 args.Add(a);

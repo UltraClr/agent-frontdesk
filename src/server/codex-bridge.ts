@@ -631,15 +631,20 @@ class CodexBridge extends EventEmitter {
   // The chat's name as the desktop's sidebar shows it.
   titleOf(thread: unknown): string { return String(get(thread, 'name') || get(thread, 'title') || text(get(thread, 'preview')).trim().split('\n')[0]?.slice(0, 120) || 'Codex Chat'); }
   // What the desktop's menus call the console's picks: a model's display name, an effort as is
-  // (src/server/native/profiles/codex.json maps efforts to the desktop's level names).
+  // (src/server/native/profiles/codex.json maps efforts to the desktop's level names). With an
+  // effort go the model's own levels, lowest first: its slider is read by place in the desktop's language.
   async desktopSettings({ model, reasoningEffort }: { model?: string; reasoningEffort?: string } = {}, current: { model?: unknown; reasoningEffort?: unknown } = {}): Promise<DesktopFlags> {
     const wanted: DesktopFlags = {};
+    const known = model && model !== current.model || reasoningEffort && reasoningEffort !== current.reasoningEffort
+      ? (await this.getModels().catch((): Model[] => [])).find(item => item.id === (model || current.model)) : undefined;
     if (model && model !== current.model) {
-      const known = (await this.getModels().catch((): Model[] => [])).find(item => item.id === model);
       if (!known) throw Object.assign(new Error('没能确定这个模型在 Codex 桌面版里叫什么，没有发送'), { status: 409 });
       wanted.model = known.name;
     }
-    if (reasoningEffort && reasoningEffort !== current.reasoningEffort) wanted.effort = reasoningEffort;
+    if (reasoningEffort && reasoningEffort !== current.reasoningEffort) {
+      wanted.effort = reasoningEffort;
+      if (known?.reasoningEfforts?.length) wanted.efforts = known.reasoningEfforts.join(',');
+    }
     return wanted;
   }
   // What the desktop's New chat page will start a chat with: its model button ("GPT-6.1 Sol Medium"),

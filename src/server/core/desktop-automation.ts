@@ -46,7 +46,7 @@ export type HelperRunner = (file: string, args: string[], options: RunOptions) =
 export type HelperCompile = (command: string, args: string[], timeout: number) => Promise<void>;
 
 /** The desktop's own names for the settings a command applies, and the mode it acts in. */
-export interface DesktopFlags { model?: string; effort?: string; mode?: string; space?: string }
+export interface DesktopFlags { model?: string; effort?: string; mode?: string; space?: string; /** The levels a model has, lowest first, as the console names them (Codex: a slider read by place). */ efforts?: string }
 export interface AutomationState { available: boolean; reason?: string; code?: string }
 /** The new-chat page as the helper last described it: its controls and what its own menus show. */
 interface PageView { controls: NewControl[]; shown: unknown; at: number }
@@ -324,7 +324,7 @@ class DesktopAutomation {
   }
   // `settings`: { model, effort, mode, space } as the desktop's own menus (or its profile) name them.
   // `space`: the desktop mode the command acts in (profile "spaces"; default its "home").
-  flags(settings: DesktopFlags = {}): string[] { return (['model', 'effort', 'mode', 'space'] as const).flatMap(key => { const value = settings[key]; return value ? [`--${key}`, value] : []; }); }
+  flags(settings: DesktopFlags = {}): string[] { return (['model', 'effort', 'efforts', 'mode', 'space'] as const).flatMap(key => { const value = settings[key]; return value ? [`--${key}`, value] : []; }); }
   async run(args: string[], { input, timeout = 60000, settings, onProgress }: { input?: string | null; timeout?: number; settings?: DesktopFlags; onProgress?: (seen: HelperResult) => void } = {}): Promise<HelperResult> {
     const built = await this.helper();
     if (!built) return { ok: false, error: '桌面代发程序不可用' };

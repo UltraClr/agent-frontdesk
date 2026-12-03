@@ -752,6 +752,7 @@ const REPORT_PATTERNS: Array<[RegExp, (match: RegExpExecArray) => string]> = [
   [/^Codex 桌面版里 (.+) 没有「(.*)」这一档推理强度，没有发送$/, match => `${match[1]} has no "${match[2]}" effort level in Codex's desktop app, so nothing was sent`],
   [/^Codex 桌面版里有不止一个叫「(.*)」的聊天，没法确定要换的是哪一个，没有发送；请先在桌面版里打开这个聊天$/, match => `Codex's desktop app has more than one chat named "${match[1]}" and couldn't tell which one to change, so nothing was sent. Open this chat in the desktop app first.`],
   [/^Codex 桌面版里这个模型没有「(.*)」这一档推理强度$/, match => `This model has no "${match[1]}" effort level in Codex's desktop app`],
+  [/^没能在 Codex 桌面版里把推理强度调到「(.*)」：方向键没有移动它的滑块$/, match => `Couldn't set the effort in Codex's desktop app to "${match[1]}": the arrow keys didn't move the slider`],
   [/^Codex 桌面版的项目菜单里没有「(.*)」$/, match => `Codex's desktop project menu has no "${match[1]}"`],
   [/^在 Codex 桌面版里选了「(.*)」，但项目没有切换过去$/, match => `Picked "${match[1]}" in Codex's desktop app, but the project didn't switch`],
   [/^(项目目录不存在或不可用|请先在桌面版登记所选项目|桌面版项目名称重复，请先区分项目名称|所选模型当前不可用，请重新选择) · (.*)$/s,

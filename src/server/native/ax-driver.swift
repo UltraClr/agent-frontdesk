@@ -85,7 +85,7 @@ do {
   let raw = Array(CommandLine.arguments.dropFirst())
   var index = 0
   while index < raw.count {
-    if ["--model", "--effort", "--mode", "--space"].contains(raw[index]), index + 1 < raw.count { wanted[String(raw[index].dropFirst(2))] = raw[index + 1]; index += 2 }
+    if ["--model", "--effort", "--efforts", "--mode", "--space"].contains(raw[index]), index + 1 < raw.count { wanted[String(raw[index].dropFirst(2))] = raw[index + 1]; index += 2 }
     else if raw[index] == "--previous", index + 1 < raw.count { parkedPrevious = raw[index + 1]; index += 2 }
     else if raw[index] == "--previous-space", index + 1 < raw.count { parkedSpace = raw[index + 1]; index += 2 }
     else if raw[index] == "--stay" { staying = true; index += 1 }

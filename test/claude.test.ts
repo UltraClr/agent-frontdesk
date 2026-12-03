@@ -1349,9 +1349,14 @@ test('controls are found by what the desktop\'s language does not change, their 
   assert.match(flowOf('codex'), /find\("selectModelRow"\) \?\? item\(setting\("selectModelItem"\)\)/);
   // After the slider is set, the closed button has to agree only where it speaks the profile's
   // words ("GPT-6.1 Sol 中" does not), and a level that was already there is not reported as changed.
-  assert.match(flowOf('codex'), /guard found, shows\(effort: label\) \|\| !worded\(\) else/);
+  // The slider is read by place in whatever language the desktop speaks, and each step is confirmed
+  // by a fresh announcement (the live region is emptied a moment after speaking).
+  assert.match(flowOf('codex'), /var settled = shows\(effort: label\) \|\| agrees\(\)/);
+  assert.match(flowOf('codex'), /guard found, settled else/);
   assert.match(flowOf('codex'), /if moved \{ changed\.append\("effort"\) \}/);
-  assert.match(flowOf('codex'), /start\.count == effortOrder\.count/);
+  assert.match(flowOf('codex'), /start\.count == (order|effortOrder)\.count/);
+  assert.match(flowOf('codex'), /func nudge\(_ code: Key\)/);
+  assert.match(driver, /func focused\(_ e: AXUIElement\)/);
   // The orders those places are counted in are the profile's, lowest level first.
   assert.deepEqual(profile('claude').efforts, ['Low', 'Medium', 'High', 'Extra', 'Max']);
   assert.deepEqual(profile('claude').modes.slice(0, 2), ['Auto', 'Manual']);
