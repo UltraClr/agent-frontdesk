@@ -160,7 +160,9 @@ namespace Frontdesk.Driver
 
         // ---- the desktop's "New session" page ----
         static bool HeadingStarts(string words) { ReadPage(); return words.Length > 0 && nodes.Any(n => n.AriaRole == "heading" && Label(n).StartsWith(words, StringComparison.Ordinal)); }
-        static bool OnNewPage() { return Current().Length == 0 && Composer() != null && (Find("newPage") != null || HeadingStarts(Setting("newPageHeading"))); }
+        // The profile's "newPageHeading" is a list, one heading per language: any of its words counts.
+        static bool HeadingStartsAny(List<string> words) { ReadPage(); return words.Any(w => w.Length > 0 && nodes.Any(n => n.AriaRole == "heading" && Label(n).StartsWith(w, StringComparison.Ordinal))); }
+        static bool OnNewPage() { return Current().Length == 0 && Composer() != null && (Find("newPage") != null || HeadingStartsAny(Words("newPageHeading"))); }
         // Whether to trust a folder is the person's decision, made in the desktop app: never accept it here.
         static bool DeclineTrust()
         {
@@ -178,7 +180,7 @@ namespace Frontdesk.Driver
             bool trust = false;
             bool opened = Until(6, () => { trust = DeclineTrust(); return trust || OnNewPage(); });
             if (trust) return new[] { "trust", TrustMessage };
-            if (!opened) Trace("not the new page: current='" + Current() + "' url='" + PageURL() + "' heading=" + HeadingStarts(Setting("newPageHeading")) + " composer=" + (Composer() != null) + " docs=" + string.Join(" | ", nodes.Where(n => n.ControlType == CT_Document).Select(n => n.Name)));
+            if (!opened) Trace("not the new page: current='" + Current() + "' url='" + PageURL() + "' heading=" + HeadingStartsAny(Words("newPageHeading")) + " composer=" + (Composer() != null) + " docs=" + string.Join(" | ", nodes.Where(n => n.ControlType == CT_Document).Select(n => n.Name)));
             return opened ? null : new[] { "no_new_page", "没能在 Claude 桌面版里打开新建会话页" };
         }
 

@@ -176,6 +176,31 @@ test('Windows: Antigravity takes only show-session and open-file, and finds a co
   assert.match(driver, /if \(shaped != null && !Fits\(e, shaped\)\) continue;/);
 });
 
+// A profile key read as one word (`setting("key")` on the Mac, `Setting("key")` on Windows) is a
+// string wherever the profile has it. A word that grew into a list for other languages is read
+// with `words` by every reader of it: one left on `setting` gets "" (the new-page heading was
+// then "any heading" on the Mac and none on Windows).
+test('a profile key read as one word is a string in every profile that has it', () => {
+  const native = path.join(import.meta.dirname, '../src/server/native');
+  const read = (file: string): string => fs.readFileSync(path.join(native, file), 'utf8').split('\n').map(line => line.replace(/\/\/.*$/, '')).join('\n');
+  const profiles = fs.readdirSync(path.join(native, 'profiles')).filter(name => name.endsWith('.json'))
+    .map(name => ({ name, values: JSON.parse(fs.readFileSync(path.join(native, 'profiles', name), 'utf8')) as Record<string, unknown> }));
+  const sources = fs.readdirSync(native).filter(name => /\.(swift|cs)$/.test(name));
+  assert.ok(sources.includes('claude-desktop.swift') && profiles.some(profile => profile.name === 'claude.json'), 'the flows and the profiles are found');
+  const problems: string[] = [];
+  for (const source of sources) {
+    const windows = source.endsWith('.cs'), own = profiles.find(profile => profile.name === `${source.replace(/-desktop\.(swift|cs)$/, '')}.json`);
+    // A flow reads its own engine's profile; the shared driver reads them all.
+    for (const profile of own ? [own] : profiles) {
+      for (const [, key] of read(source).matchAll(new RegExp(`\\b${windows ? 'Setting' : 'setting'}\\("([^"]+)"\\)`, 'g'))) {
+        const value = profile.values[String(key)];
+        if (value != null && typeof value !== 'string') problems.push(`${source} reads ${profile.name}:${key} as one word, but it is ${Array.isArray(value) ? 'a list' : typeof value}`);
+      }
+    }
+  }
+  assert.deepEqual(problems, []);
+});
+
 test('Windows: a helper stopped mid-park is followed by `restore`, and a park that left something out is reported', async () => {
   const { DesktopAutomation } = await import('../src/server/core/desktop-automation.js');
   const ran: string[] = [];

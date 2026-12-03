@@ -200,9 +200,11 @@ func applySettings() -> (changed: [String], notes: [String], error: SettingsErro
 
 // ---- the desktop's "New session" page ----
 func heading(_ name: String) -> Bool { first { role($0) == "AXHeading" && label($0).hasPrefix(name) } != nil }
+// The profile's "newPageHeading" is a list, one heading per language: any of its words counts.
+func headingAny(_ names: [String]) -> Bool { first { e in role(e) == "AXHeading" && names.contains { label(e).hasPrefix($0) } } != nil }
 // The page is told by its address (the profile's "newPage"), which no language changes; by its
 // heading's words where the address is not what the profile expects.
-func onNewPage() -> Bool { current().isEmpty && prompt() != nil && (find("newPage") != nil || heading(setting("newPageHeading"))) }
+func onNewPage() -> Bool { current().isEmpty && prompt() != nil && (find("newPage") != nil || headingAny(words("newPageHeading"))) }
 // Whether to trust a folder is the person's decision, made in the desktop app: never accept it here.
 func declineTrust() -> Bool { guard heading(setting("trustHeading")) else { return false }; if let cancel = button("Cancel") { press(cancel); wait() }; return true }
 // The sidebar's own New button opens the page where the window is. (The claude://code/new link
