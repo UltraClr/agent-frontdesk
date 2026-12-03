@@ -92,11 +92,20 @@ class PluginHost {
    * Switches on the plugins that should be on: the person's choice where they made one
    * (`chosen(id)`), otherwise whether the plugin finds its desktop app on this machine. One that
    * fails to set up stays off with its reason (catalog), and the others still start.
+   * `closed`: only an explicit `true` from `chosen` is started (an isolation/preview settings
+   * file). Installed engines with no entry stay off, so a file that names one engine does not
+   * also start every other app found on the machine. The ordinary workbench omits `closed` and
+   * still auto-enables an unset installed engine, and logs that it did.
    */
-  async start(chosen: (id: string) => boolean | undefined = () => undefined): Promise<void> {
+  async start(chosen: (id: string) => boolean | undefined = () => undefined, options: { closed?: boolean } = {}): Promise<void> {
+    const closed = options.closed === true;
     for (const [id, slot] of this.plugins) {
       if (slot.enabled) continue;
-      const wanted = chosen(id) ?? (await this.presence(slot)).installed !== false;
+      const pick = chosen(id);
+      const wanted = closed ? pick === true : pick ?? (await this.presence(slot)).installed !== false;
+      if (!closed && pick === undefined && wanted) {
+        console.info(`Plugin ${id} was auto-enabled because the settings file has no choice for it.`);
+      }
       if (wanted) await this.enable(id).catch((err: unknown) => console.error(`Plugin ${id} could not be set up: ${messageOf(err)}`));
     }
   }

@@ -40,7 +40,7 @@
     </div>
     <div class="sidebar-tools">
       <button class="new-chat" id="new-chat" aria-keyshortcuts="Meta+Shift+O Control+Shift+O"><i data-lucide="square-pen"></i><span>新建聊天</span><kbd data-keys="mod+shift+O">⌘⇧O</kbd></button>
-      <label class="search"><i data-lucide="search"></i><input type="search" id="session-search" placeholder="搜索聊天" aria-label="搜索聊天"><kbd data-keys="mod+K">⌘K</kbd></label>
+      <label class="search"><i data-lucide="search"></i><input type="search" id="session-search" placeholder="搜索聊天" aria-label="搜索聊天"><button type="button" class="search-scope" id="search-scope" aria-pressed="false" title="搜索当前 Agent 的聊天">当前 Agent</button><kbd data-keys="mod+K">⌘K</kbd></label>
     </div>
     <div class="sidebar-view-bar"><button type="button" class="sidebar-view" id="sidebar-view" title="列表显示" aria-haspopup="listbox" aria-expanded="false"><i data-lucide="list-filter"></i><span id="sidebar-view-label">全部会话</span><i data-lucide="chevron-down"></i></button></div>
     <nav class="session-list" id="session-list" aria-label="聊天列表"><p class="quiet-state">正在读取会话…</p></nav>
@@ -52,6 +52,7 @@
       <button class="icon-button" id="toggle-sidebar" aria-label="切换会话列表" aria-expanded="true"><i data-lucide="panel-left"></i></button>
       <div class="header-context"><h1 id="session-title">新建聊天</h1><span id="session-cwd" class="cwd"></span></div>
       <span id="engine-label" class="sr-only"></span><span id="session-sync" class="session-sync" role="status"></span>
+      <button class="icon-button" id="rename-session" aria-label="重命名聊天" title="重命名聊天" hidden><i data-lucide="pencil"></i></button>
       <button class="desktop-button" id="show-desktop" aria-label="在桌面端打开这个会话" title="在桌面端打开这个会话" hidden><i data-lucide="app-window"></i><span id="show-desktop-label"></span><i data-lucide="arrow-up-right"></i></button>
       <span class="header-tools">
         <button class="icon-button" id="session-info" aria-label="查看会话信息" title="查看会话信息"><i data-lucide="info"></i></button>
@@ -89,6 +90,7 @@
         <button type="button" class="new-target" id="new-target" aria-haspopup="listbox" aria-expanded="false" aria-label="新聊天所在的项目"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg><span id="new-target-name"></span><svg class="new-target-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg></button>
         <input id="new-target-path" class="new-target-path" placeholder="文件夹的完整路径，回车确认" aria-label="新聊天的工作文件夹路径" autocomplete="off" spellcheck="false" hidden>
       </div>
+      <p class="composer-hint" id="composer-hint" hidden></p>
       <div class="composer-caption"><span id="composer-context">任务在对应桌面引擎中执行</span><span>Enter 发送 · Shift Enter 换行</span></div>
     </div>
     <div class="drop-zone" id="drop-zone" hidden>松开以添加附件</div>

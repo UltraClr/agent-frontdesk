@@ -102,6 +102,25 @@ let profile: [String: Any] = {
 }()
 func setting(_ key: String) -> String { profile[key] as? String ?? "" }
 func settings(_ key: String) -> [String] { profile[key] as? [String] ?? [] }
+func words(_ key: String) -> [String] {
+  if let many = profile[key] as? [String] { return many.filter { !$0.isEmpty } }
+  if let one = profile[key] as? String, !one.isEmpty { return [one] }
+  return []
+}
+func aliases(_ word: String) -> [String] {
+  var out: Set<String> = [word]
+  guard let map = profile["labelAliases"] as? [String: [String]] else { return [word].filter { !$0.isEmpty } }
+  if let many = map[word] { many.forEach { out.insert($0) } }
+  for (key, vals) in map where key == word || vals.contains(word) {
+    out.insert(key)
+    vals.forEach { out.insert($0) }
+  }
+  return out.filter { !$0.isEmpty }
+}
+func namedAny(_ e: AXUIElement, _ names: [String]) -> Bool {
+  let own = [label(e), name(e)]
+  return names.contains { own.contains($0) }
+}
 let appName = setting("name").isEmpty ? "桌面版" : setting("name")
 
 // A locator names one kind of control, by its role and by any of:
@@ -423,6 +442,16 @@ do {
     usleep(100_000); stale()
   }
   pageEmpty = !ready && size(root()) < 40
+  // The tree can still be mid-build while the window is already on screen (Electron).
+  // refresh() only pokes an off-screen window, so retry a few reads before giving up.
+  if pageEmpty, onScreen(), let command = args.first, !["probe", "space", "chat-status", "warm"].contains(command) {
+    for _ in 1...3 {
+      usleep(400_000); stale()
+      ready = built()
+      pageEmpty = !ready && size(root()) < 40
+      if !pageEmpty { break }
+    }
+  }
   trace("page \(ready ? "ready" : pageEmpty ? "empty" : "not ready") (\(known.count) elements)")
 }
 
@@ -669,9 +698,22 @@ func dismiss() { if let box = dialog(), let cancel = inDialog(box, { locators["c
 // with it counts; titles in "blankTitles" are pages that are not a conversation.
 // The mode a command acts in may name its pages differently (Claude: "<title> - Claude" in its
 // Claude mode): the profile's spaces.titleSuffix, set once the mode is known.
+// An engine whose window title is not the session (it stays the app name, or the title lives in
+// a title bar / sidebar control) names that control in the profile as "currentSession". When
+// that locator is present it is the source of truth: its title, name or value is returned, and
+// the web area's AXTitle is not used. A locator that finds nothing means no session is showing,
+// rather than falling back to a misleading app title. Other engines omit the key and keep the
+// default below. (A function assigned in the engine's flow file would run too late: this file's
+// top-level commands already call current() before the flow is reached.)
 var modeTitleSuffix: String?
 func current() -> String {
   let suffix = modeTitleSuffix ?? setting("titleSuffix"), blank = settings("blankTitles")
+  if !setting("currentSession").isEmpty {
+    guard let found = find("currentSession") else { return "" }
+    let title = [attr(found, "AXTitle") as? String, name(found), attr(found, "AXValue") as? String]
+      .compactMap { $0 }.first { !$0.isEmpty } ?? ""
+    return blank.contains(title) ? "" : title
+  }
   for title in every({ role($0) == "AXWebArea" }).compactMap({ attr($0, "AXTitle") as? String }) {
     if !suffix.isEmpty { if title.hasSuffix(suffix) { return String(title.dropLast(suffix.count)) } else { continue } }
     return blank.contains(title) ? "" : title
@@ -1429,8 +1471,8 @@ if ["read-chat", "chat-new", "chat-send", "chat-stop"].contains(args.first ?? ""
 // named "<label> <description>". `option` nil presses Skip. The profile names the two buttons
 // ("questionSubmit", "questionSkip"). The card leaving the page is the sign the answer was taken.
 func questionCards() -> [AXUIElement] {
-  let submit = setting("questionSubmit")
-  let groups = every { role($0) == "AXGroup" && (attr($0, "AXSubrole") as? String) == "AXApplicationGroup" && !within($0, { role($0) == "AXButton" && name($0) == submit }).isEmpty }
+  let submit = words("questionSubmit")
+  let groups = every { role($0) == "AXGroup" && (attr($0, "AXSubrole") as? String) == "AXApplicationGroup" && !within($0, { role($0) == "AXButton" && namedAny($0, submit) }).isEmpty }
   // A group around a card also holds its Submit: only the innermost ones are cards.
   return groups.filter { group in !groups.contains { other in !CFEqual(other, group) && !within(group, { CFEqual($0, other) }).isEmpty } }
 }
@@ -1448,7 +1490,7 @@ func answerCard(question: String, option: String?) -> StepError? {
     if !checked(wanted) { press(wanted); wait(); if let now = choice(), !checked(now) { key(.space); wait(0.3) } }
     guard let now = choice(), checked(now) else { return StepError(code: "not_picked", message: "没能在\(appName)的问题卡片上选中「\(option)」，没有提交") }
   }
-  guard let done = within(card, { role($0) == "AXButton" && name($0) == setting(option == nil ? "questionSkip" : "questionSubmit") }).first else { return StepError(code: "no_submit", message: "\(appName)的问题卡片上没有找到提交按钮") }
+  guard let done = within(card, { role($0) == "AXButton" && namedAny($0, words(option == nil ? "questionSkip" : "questionSubmit")) }).first else { return StepError(code: "no_submit", message: "\(appName)的问题卡片上没有找到提交按钮") }
   press(done)
   for _ in 0..<16 { wait(); if questionCards().count < cards.count { return nil } }
   return StepError(code: "not_taken", message: "\(appName)没有收下这个回答")
@@ -1537,7 +1579,7 @@ var newPageInUse: () -> Bool = { false }
 // controls, so the console's menus start on what the first message will really use.
 var newPageShown: () -> [String: Any] = { [:] }
 func pageControls() -> [PageControl] {
-  let heading = setting("newPageHeading"), skip = settings("newPageSkip"), skipToggles = settings("newPageSkipToggles")
+  let skip = settings("newPageSkip"), skipToggles = settings("newPageSkipToggles")
   let togglesAfter = find(setting("newPageTogglesAfter"))
   let startAt = find(setting("newPageStart")), menusEnd = find(setting("newPageMenusBefore"))
   let composerToggles = find(setting("newPageSkipTogglesInside")).map { within($0) { role($0) == "AXCheckBox" } } ?? []
@@ -1545,7 +1587,7 @@ func pageControls() -> [PageControl] {
   var out: [PageControl] = [], started = false, afterPrompt = locators[setting("newPageTogglesAfter")] == nil, page: AXUIElement?
   _ = walkPages(root()) { e, area in
     let r = role(e)
-    if !started, startAt.map({ CFEqual(e, $0) }) ?? (r == "AXHeading" && label(e).hasPrefix(heading)) { started = true; page = area }
+    if !started, startAt.map({ CFEqual(e, $0) }) ?? (r == "AXHeading" && words("newPageHeading").contains(where: { label(e).hasPrefix($0) })) { started = true; page = area }
     // Only the heading's own page: a web page the desktop shows beside it (Claude's browser
     // panel, open on this very console) is another page, with checkboxes of its own.
     guard started, sameElement(area, page) else { return false }
@@ -1570,7 +1612,10 @@ func walkPages(_ e: AXUIElement, _ area: AXUIElement? = nil, _ depth: Int = 0, _
   return false
 }
 func sameElement(_ a: AXUIElement?, _ b: AXUIElement?) -> Bool { a == nil ? b == nil : b != nil && CFEqual(a!, b!) }
-func pageControl(_ label: String) -> PageControl? { pageControls().first { $0.label == label } }
+func pageControl(_ label: String) -> PageControl? {
+  let names = Set(aliases(label))
+  return pageControls().first { names.contains($0.label) }
+}
 func pageChoices(_ control: PageControl) -> [PageChoice] {
   let title = control.title
   guard let box = first({ role($0) == "AXGroup" && name($0) == title }) else { return [] }
@@ -1620,7 +1665,10 @@ func standardPath(_ value: String) -> String { URL(fileURLWithPath: value.hasPre
 // with the first message so the page is checked to still show them.)
 func isPath(_ value: String) -> Bool { value.hasPrefix("/") || value.hasPrefix("~/") || value == "~" }
 func shows(_ value: String, _ option: String) -> Bool { value == option || (isPath(option) && isPath(value) && standardPath(value) == standardPath(option)) }
-func lists(_ label: String, _ option: String) -> Bool { label == option || (isPath(option) && label == URL(fileURLWithPath: standardPath(option)).lastPathComponent) }
+func lists(_ label: String, _ option: String) -> Bool {
+  if aliases(option).contains(label) || aliases(label).contains(option) { return true }
+  return label == option || (isPath(option) && label == URL(fileURLWithPath: standardPath(option)).lastPathComponent)
+}
 func pickOnPage(_ label: String, _ option: String) -> StepError? {
   guard let item = pageControl(label) else { return StepError(code: "no_control", message: "\(appName)的新建会话页上现在没有「\(label)」这一项") }
   if item.kind == "toggle" {

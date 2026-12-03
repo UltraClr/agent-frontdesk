@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { presentHistory, bindEvents, type Emit } from './presentation.js';
 import type { PluginHost } from './plugin-host.js';
 import type { EventHub } from './event-hub.js';
@@ -25,19 +27,25 @@ interface StartOptions { observe?: boolean; at?: string; origin?: string; onNotS
 // What an engine threw on purpose: `fallback: 'queue'` sends a steer to the queue instead.
 const fallbackOf = (err: unknown) => get(err, 'fallback');
 const failure = (message: string, status: number) => Object.assign(new Error(message), { status });
+export const QUEUE_CAP = 20;
 export function sessionBusy(history: History): boolean {
   const status: unknown = history.session?.status;
   const type = get(status, 'type') || status;
   return type === 'busy' || type === 'running' || history.turns?.at(-1)?.status === 'running';
 }
 
+interface PersistedQueueItem { engine: string; sessionId: string; id: string; input: SendInput; at: string }
 class RunService {
   host: PluginHost; hub: EventHub; active: Map<string, RunRecord>; timeoutMs: number;
   queues: Map<string, QueueItem[]>; draining: Map<string, boolean>; pollMs: number;
-  constructor(host: PluginHost, hub: EventHub, { timeoutMs = 30 * 60 * 1000 }: { timeoutMs?: number } = {}) {
+  queueFile: string; queueDurable = false; private disposed = false;
+  constructor(host: PluginHost, hub: EventHub, { timeoutMs = 30 * 60 * 1000, queueFile = '' }: { timeoutMs?: number; queueFile?: string } = {}) {
     this.host = host; this.hub = hub; this.active = new Map(); this.timeoutMs = timeoutMs;
-    // Messages waiting for the session's current turn to end, per session (kept in memory).
-    this.queues = new Map(); this.draining = new Map(); this.pollMs = 3000;
+    // Messages waiting for the session's current turn to end, per session. Written to queueFile so a
+    // server restart still holds them; without a writable file they stay in memory only.
+    this.queues = new Map(); this.draining = new Map(); this.pollMs = 3000; this.queueFile = queueFile;
+    this.restoreQueues();
+    this.wakeQueues();
   }
   get(engine: string, id: string): RunRecord | undefined { return this.active.get(this.hub.key(engine, id)); }
   start(engineId: string, id: string, input: SendInput | CreateInput, { observe = false, at, origin, onNotSent }: StartOptions = {}): { turnId: string; cursor: string } {
@@ -156,10 +164,10 @@ class RunService {
   queued(engineId: string, id: string): QueuedMessage[] {
     return (this.queues.get(this.hub.key(engineId, id)) || []).map(item => ({ id: item.id, prompt: item.input.prompt, attachments: item.input.attachments?.length || 0, at: item.at }));
   }
-  publishQueue(engineId: string, id: string): void { this.hub.publish(engineId, id, null, 'queue.updated', { items: this.queued(engineId, id) }); }
+  publishQueue(engineId: string, id: string): void { this.persistQueues(); this.hub.publish(engineId, id, null, 'queue.updated', { items: this.queued(engineId, id) }); }
   enqueue(engineId: string, id: string, input: SendInput): { status: string; id: string } {
     const key = this.hub.key(engineId, id), list = this.queues.get(key) || [];
-    if (list.length >= 20) throw failure('排队的消息太多了', 429);
+    if (list.length >= QUEUE_CAP) throw failure('排队的消息太多了', 429);
     const item = { id: randomUUID(), input, at: new Date().toISOString() };
     list.push(item); this.queues.set(key, list); this.hub.pinned.add(key);
     this.publishQueue(engineId, id);
@@ -180,11 +188,12 @@ class RunService {
   // Sends the first queued message once nothing runs: no turn of ours, and the desktop's own
   // record shows no running turn (a turn started in the desktop app is waited for too).
   async drain(engineId: string, id: string): Promise<void> {
+    if (this.disposed || !this.host.engines.has(engineId)) return;
     const key = this.hub.key(engineId, id);
     if (this.draining.get(key)) return;
     this.draining.set(key, true);
     try {
-      while (this.queues.get(key)?.length && !this.active.has(key)) {
+      while (!this.disposed && this.host.engines.has(engineId) && this.queues.get(key)?.length && !this.active.has(key)) {
         let busy = false;
         try {
           const history = await this.host.get(engineId).read(id);
@@ -235,11 +244,66 @@ class RunService {
   release(engineId: string): void {
     for (const [key, record] of [...this.active]) if (this.hub.owns(engineId, key)) { this.active.delete(key); this.drop(record); }
     for (const key of [...this.queues.keys()]) if (this.hub.owns(engineId, key)) this.queues.delete(key);
+    this.persistQueues();
   }
   dispose(): void {
+    this.disposed = true;
     for (const record of this.active.values()) this.drop(record);
     this.active.clear();
+    this.persistQueues();
   }
+  /** After engines are registered, send any restored items whose sessions are already idle. */
+  wakeQueues(): void {
+    for (const key of this.queues.keys()) {
+      const parts = parseQueueKey(key);
+      if (parts) setTimeout(() => this.drain(parts[0], parts[1]), 0).unref?.();
+    }
+  }
+  private restoreQueues(): void {
+    this.queueDurable = false;
+    if (!this.queueFile) return;
+    try {
+      const saved = JSON.parse(fs.readFileSync(this.queueFile, 'utf8')) as { version?: number; items?: PersistedQueueItem[] };
+      if (saved?.version !== 1 || !Array.isArray(saved.items)) { this.queueDurable = true; return; }
+      const byKey = new Map<string, QueueItem[]>();
+      for (const item of saved.items) {
+        if (!item || typeof item.engine !== 'string' || typeof item.sessionId !== 'string' || typeof item.id !== 'string') continue;
+        if (!item.input || typeof item.input.prompt !== 'string') continue;
+        const key = this.hub.key(item.engine, item.sessionId);
+        const list = byKey.get(key) || [];
+        if (list.length >= QUEUE_CAP) continue;
+        list.push({ id: item.id, input: { ...item.input, prompt: item.input.prompt, attachments: item.input.attachments || [] }, at: item.at || new Date().toISOString() });
+        byKey.set(key, list);
+        this.hub.pinned.add(key);
+      }
+      this.queues = byKey;
+      this.queueDurable = true;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') this.queueDurable = true;
+    }
+  }
+  private persistQueues(): void {
+    if (!this.queueFile) { this.queueDurable = false; return; }
+    const items: PersistedQueueItem[] = [];
+    for (const [key, list] of this.queues) {
+      const parts = parseQueueKey(key);
+      if (!parts) continue;
+      for (const item of list) items.push({ engine: parts[0], sessionId: parts[1], id: item.id, input: item.input, at: item.at });
+    }
+    try {
+      fs.mkdirSync(path.dirname(this.queueFile), { recursive: true });
+      const draft = `${this.queueFile}.tmp`;
+      fs.writeFileSync(draft, `${JSON.stringify({ version: 1, items }, null, 2)}\n`);
+      fs.renameSync(draft, this.queueFile);
+      this.queueDurable = true;
+    } catch { this.queueDurable = false; }
+  }
+}
+function parseQueueKey(key: string): [string, string] | null {
+  try {
+    const value = JSON.parse(key);
+    return Array.isArray(value) && typeof value[0] === 'string' && typeof value[1] === 'string' ? [value[0], value[1]] : null;
+  } catch { return null; }
 }
 
 // A console turn's lists take each entry once, by id, in the order first seen; the timeline

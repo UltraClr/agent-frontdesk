@@ -146,6 +146,7 @@ export const setup: PluginSetup = ({ config = {}, registerEngine, registerAsset 
       catalog: () => bridge.coordinationCatalog(), read: id => bridge.read(id) },
     dictate: options => bridge.dictate(options), dictationReady: () => bridge.dictationReady(),
     list: async () => { const { projects } = chatSessions(); return [...await bridge.list(), ...mode.chats().map(chat => asSession(chat, projects))]; },
+    listWaiting: () => bridge.listWaiting(),
     projects: () => chatSessions().projects.map(project => ({ id: project.id, name: project.name, cwd: '', space: 'chat', ...(project.starred && { pinned: true }) })),
     // A Claude-mode chat: its messages read from the desktop's window.
     read: async id => {

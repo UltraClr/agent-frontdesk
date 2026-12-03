@@ -513,6 +513,8 @@ export class GroupPanel {
     const href = item.creatingMember || !item.target ? '' : escape(nativeLink(item.engine, item.target, item.continuedAtTurn || item.nativeTurn || undefined));
     const target = href ? `<a data-group-link href="${href}">${escape(label)}${icon('arrow-up-right')}</a>` : escape(label);
     const retry = item.state === 'blocked' && !room.paused ? `<button type="button" data-group-delivery-retry="${escape(item.id)}">${t('重试投递')}</button>` : '';
+    const inFlight = !item.outcome && (item.state === 'sent' || item.state === 'waiting') && !item.creatingMember;
+    const stopTurn = inFlight ? `<button type="button" data-group-delivery-interrupt="${escape(item.id)}" title="${t('只停止这一轮，不会取消已派发的其他工作')}">${t('停止这一轮')}</button>` : '';
     const revision = showRevision && item.taskRevision !== undefined ? t('第 {n} 版', { n: item.taskRevision }) : '';
     const meta = [revision, item.removedMember ? t('已移出群聊') : ''].filter(Boolean).join(' · ');
     const tone = taskTone(item.outcome || (item.state === 'sent' && (!item.nativeTurn || item.awaitingOutcome) ? 'confirming' : item.state));
@@ -520,9 +522,9 @@ export class GroupPanel {
       <span class="group-delivery-face" aria-hidden="true">${this.face(item.engine)}</span>
       <div class="group-delivery-copy"><strong>${target}</strong>${meta ? `<small>${meta}</small>` : ''}</div>
       <span class="group-state-pill" data-tone="${tone}">${t(state)}</span>
-      ${item.attention || item.note || retry ? `<div class="group-delivery-detail">
+      ${item.attention || item.note || retry || stopTurn ? `<div class="group-delivery-detail">
         ${item.attention ? `<span>${escape(say(item.attention.title))}</span>${href ? `<a data-group-link href="${href}">${t('打开原会话处理')}</a>` : ''}` : ''}
-        ${item.note ? `<span>${escape(say(item.note))}</span>` : ''}${retry}
+        ${item.note ? `<span>${escape(say(item.note))}</span>` : ''}${retry}${stopTurn}
       </div>` : ''}</div>`;
   }
 
@@ -812,6 +814,14 @@ export class GroupPanel {
       } else if (button.dataset['groupDeliveryRetry']) {
         const updated = await request<GroupView>(base + '/deliveries/' + enc(button.dataset['groupDeliveryRetry']) + '/retry', { method: 'POST' });
         if (this.id === room.id) this.render(updated);
+      } else if (button.dataset['groupDeliveryInterrupt']) {
+        if (this.writingRoom || !window.confirm(t('停止这一轮？只停止这个成员正在执行的这一轮，其他已派发的工作会继续。'))) return;
+        const generation = ++this.roomGeneration;
+        this.writingRoom = room.id;
+        try {
+          const updated = await request<GroupView>(base + '/deliveries/' + enc(button.dataset['groupDeliveryInterrupt']) + '/interrupt', { method: 'POST' });
+          if (this.id === room.id && generation === this.roomGeneration) this.render(updated);
+        } finally { this.writingRoom = ''; }
       } else if (button.dataset['groupReport']) {
         await request(base + '/report/' + enc(this.currentEngine()), post({ message: button.dataset['groupReport'], key: crypto.randomUUID() }));
         await this.refresh();

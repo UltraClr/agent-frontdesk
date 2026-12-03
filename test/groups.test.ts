@@ -1516,3 +1516,27 @@ test('a stopped group receipt resumed in the native chat is reported as continue
   assert(messages.some(message => /续接/.test(message.text || '')), 'the resumed turn is reported as a continuation, not a dead-end stop');
   assert(!messages.some(message => /原会话任务已停止/.test(message.text || '')), 'no stale stopped notice');
 });
+
+test('interrupting a member turn uses the engine interrupt and leaves other work running', async t => {
+  const fixture = setup(t);
+  const groups = await fixture.reopen();
+  const { id } = await fixture.create(fixture.codex, 'stop-turn');
+  await groups.poll();
+  groups.send(id, { key: 'task', text: 'Ask two members', allowParallel: true });
+  await groups.poll();
+  fixture.finish(0, groupAction({ action: 'collect', mode: 'parallel', questions: [
+    { member: 'A', text: 'First' }, { member: 'B', text: 'Second' },
+  ] }));
+  await groups.poll(); await groups.poll();
+  const dsh = fixture.host.get('dsh');
+  const stopped: string[] = [];
+  dsh.capabilities = { ...dsh.capabilities, interrupt: true, desktopInterrupt: true };
+  dsh.interrupt = async sessionId => { stopped.push(sessionId); return { pending: true }; };
+  const first = must(groups.view(id).deliveries.find(item => item.target === 'A' && item.state === 'sent'));
+  const second = must(groups.view(id).deliveries.find(item => item.target === 'B' && item.state === 'sent'));
+  const updated = await groups.interruptDelivery(id, first.id);
+  assert.deepEqual(stopped, ['A']);
+  assert.match(must(updated.messages.at(-1)).text, /只停止这个成员正在执行的这一轮/);
+  assert.equal(groups.view(id).deliveries.find(item => item.id === second.id)?.state, 'sent');
+  await assert.rejects(() => groups.interruptDelivery(id, 'missing'), /找不到这一轮投递/);
+});

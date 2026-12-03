@@ -934,6 +934,25 @@ export class Groups {
     return this.view(id);
   }
 
+  /** Stop only this member's in-flight desktop turn. Other already-dispatched work keeps running. */
+  async interruptDelivery(id: string, deliveryId: string) {
+    const room = this.record(id), task = this.roomTask(room);
+    const work = (task ? this.taskWork(room.id, task.id) : []).find(item => item.id === deliveryId);
+    if (!work?.engine || !work.target) throw failure('找不到这一轮投递', { status: 404 });
+    if (work.creatingMember && !workMember(room, work)?.sessionId) throw failure('这一轮还没有在桌面执行，或已经结束', { status: 409 });
+    if (work.outcome || work.state === 'done' || work.state === 'queued' || work.state === 'blocked') {
+      throw failure('这一轮还没有在桌面执行，或已经结束', { status: 409 });
+    }
+    if (work.state !== 'sent' && work.state !== 'waiting') throw failure('这一轮还没有在桌面执行，或已经结束', { status: 409 });
+    const target = workMember(room, work)?.sessionId || work.target;
+    await this.runs.interrupt(work.engine, target);
+    this.append(room, { id: deliveryId + '/interrupt/' + Date.now(), kind: 'notice', author: '',
+      text: '已请求停止这一轮，只停止这个成员正在执行的这一轮，其他已派发的工作会继续',
+      replyTo: task?.id, taskId: task?.id, taskRevision: task?.revision });
+    this.setRoom(room);
+    return this.view(id);
+  }
+
   send(id: string, args: unknown) {
     const text = bounded(get(args, 'text'), 12000), key = bounded(get(args, 'key'), 160);
     if (!text || !key) throw failure('请输入群消息', { status: 400 });

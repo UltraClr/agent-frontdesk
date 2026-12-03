@@ -60,6 +60,8 @@ export interface Capabilities {
   takesFocus?: boolean;
   /** true: only a new chat (its first message) is sent that way; the others go by a channel that leaves the focus alone (Codex). The page says so once, at the first new chat. */
   newTakesFocus?: boolean;
+  /** true: this session or engine can be renamed from the workbench through an official channel. */
+  rename?: boolean;
 }
 /** The flags of Capabilities only: what a desktop mode (space) or a session may narrow. */
 export type CapabilityFlags = { [K in keyof Capabilities as NonNullable<Capabilities[K]> extends boolean ? K : never]?: boolean };
@@ -472,6 +474,8 @@ export interface EngineMethods {
   openFile?(id: string, file: FileTarget): Awaitable<{ pressed?: boolean } | void | unknown>;
   /** Shows this chat in the desktop app and brings the app to the front (capabilities.showInDesktop). */
   show?(id: string): Awaitable<unknown>;
+  /** Renames this chat through the desktop's own API (capabilities.rename). */
+  rename?(id: string, title: string): Awaitable<void>;
   fileRoots?(id: string): Awaitable<string[]>;
   /** Read the desktop's own buttons on this session's wrap-up card (capabilities.cardActions). */
   readCard?(id: string, card: WrapUpCard): Awaitable<CardRead>;
@@ -533,6 +537,12 @@ export interface BridgeConfig {
   dictationEngine: string;
   /** Where the console keeps what the person chose for it (which agents are switched on). */
   settingsFile: string;
+  /** Workbench send-queue file (messages waiting to go out after a restart). */
+  queueFile?: string;
+  /** When true, only agents explicitly set to true in the settings file are started. */
+  closedAgents?: boolean;
+  /** When set, non-loopback API clients must present this token. */
+  authToken?: string;
   coordinatorProfile?: string;
   workbuddyHome?: string;
   grokHome?: string;
@@ -642,6 +652,9 @@ export interface EnginesResponse {
   httpsPort: number | null;
   fileManager: string;
   dictation: DictationInfo;
+  /** Whether unsent workbench-queue items survive a server restart. */
+  queueDurable?: boolean;
+  queueCap?: number;
 }
 
 /** A tool step as the page draws it. */

@@ -71,7 +71,7 @@ export const setup: PluginSetup = ({ config, registerEngine, registerAsset }) =>
       { id: 'chatgpt', label: 'ChatGPT', capabilities: CHAT_CAPABILITIES },
       { id: 'codex', label: 'Codex', default: true },
     ],
-    capabilities: { attachments: true, cwd: true, models: true, reasoning: true, interrupt: true, approvals: true, steer: true, createRequiresPrompt: true,
+    capabilities: { attachments: true, cwd: true, models: true, reasoning: true, interrupt: true, approvals: true, steer: true, createRequiresPrompt: true, rename: true,
       // The New chat page's own model and effort, read from it: a new chat's menus start on them.
       newSettings: true, openFile: true, showInDesktop: true,
       // A new chat is made in the desktop's window, which on Windows takes the focus for a moment (uia-driver.cs); other messages go by its queue and IPC.
@@ -107,7 +107,11 @@ export const setup: PluginSetup = ({ config, registerEngine, registerAsset }) =>
     send: (id, input) => (remote(id) ? chats.send(id, input) : bridge.startTurn({ ...input, threadId: id })),
     openFile: (id, file) => bridge.openFile(id, file),
     show: id => (remote(id) ? chats.show(id) : bridge.show(id)),
+    // ChatGPT mode has no proven workbench stop: leave interrupt off (CHAT_CAPABILITIES). A later
+    // consented live check should confirm a Stop control that is not the voice button, including
+    // non-English labels, before enabling a click path.
     interrupt: (id, emitter) => { if (remote(id)) throw Object.assign(new Error('ChatGPT 对话的回复请在 Codex 桌面版里停止'), { status: 501 }); return bridge.interruptTurn(id, emitter); },
+    rename: (id, title) => { if (remote(id)) throw Object.assign(new Error('ChatGPT 对话不能在工作台改名'), { status: 501 }); return bridge.setThreadName(id, title); },
     // The emitter the console passes is not needed: a steered message goes to the window that owns the thread.
     steer: (id, input) => { if (remote(id)) throw Object.assign(new Error('ChatGPT 对话在回复时不能插话，消息已排队，等这条回复结束再发'), { fallback: 'queue' }); return bridge.steerTurn(id, input); },
     // What the desktop waits on the person for (its question, a command, a file change) is a card

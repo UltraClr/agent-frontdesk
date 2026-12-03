@@ -7,12 +7,12 @@ import https from 'node:https';
 import { pathToFileURL } from 'node:url';
 import { ensureCertificate } from './services/tls.js';
 import { ROOT, PUBLIC } from './paths.js';
-import { loadConfig } from './config.js';
+import { isLoopbackAddress, lanBindWarning, loadConfig, presentedToken, tokenMatches } from './config.js';
 import { PluginHost } from './core/plugin-host.js';
 import { SettingsStore } from './core/settings-store.js';
 import { AgentLooks, AVATAR_MAX_BYTES } from './core/agent-looks.js';
 import { EventHub } from './core/event-hub.js';
-import { RunService } from './core/run-service.js';
+import { RunService, QUEUE_CAP } from './core/run-service.js';
 import { ActivityFeed } from './services/activity-feed.js';
 import { Inbox } from './services/inbox.js';
 import { UsageService } from './services/usage-service.js';
@@ -49,8 +49,9 @@ async function createApp({ config = loadConfig(), host: given, hub = new EventHu
   // The names, order and faces the person gave the agents; their pictures sit beside the settings file.
   const looks = new AgentLooks(settings, config.settingsFile ? path.join(path.dirname(config.settingsFile), '.frontdesk-avatars') : '');
   if (!host.engines.size && !host.plugins.size) await host.discover(config.pluginDir);
-  await host.start(id => settings.agent(id));
-  const runs = new RunService(host, hub);
+  const closed = config.closedAgents === true || settings.closedAgents();
+  await host.start(id => settings.agent(id), { closed });
+  const runs = new RunService(host, hub, { queueFile: config.queueFile || '' });
   const coordinator = new Coordinator(host, runs, { profile: config.coordinatorProfile });
   const weixin = new Weixin(host, coordinator, runs, channel?.file || weixinFile(config.settingsFile, config.coordinatorProfile), channel?.api, channel?.interval);
   const drafts = new Map<string, Draft>();
@@ -68,10 +69,15 @@ async function createApp({ config = loadConfig(), host: given, hub = new EventHu
   // so what compresses is compressed. Never an event stream: each event goes out as it is written.
   app.use(compression({ threshold: 1024, filter: (req, res) => !/^text\/event-stream/.test(String(res.getHeader('Content-Type') || '')) && compression.filter(req, res) }));
   app.use(express.json({ limit: '1mb' }));
-  // A local console: accept mutations from the same origin only.
+  // A local console: accept mutations from the same origin only. When a token is configured,
+  // requests from other machines must present it; a browser on this machine still needs none.
   app.use('/api', (req, res, next) => {
     if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method) && req.headers.origin && req.headers.origin !== `${req.protocol}://${req.get('host')}`) {
       return res.status(403).json({ error: 'Cross-origin requests are not allowed' });
+    }
+    if (config.authToken && !isLoopbackAddress(req.socket.remoteAddress)) {
+      const given = presentedToken(req.headers.authorization, str(req.headers['x-frontdesk-token']));
+      if (!tokenMatches(config.authToken, given)) return res.status(401).json({ error: '需要访问令牌（BRIDGE_TOKEN）' });
     }
     next();
   });
@@ -140,7 +146,7 @@ async function createApp({ config = loadConfig(), host: given, hub = new EventHu
   });
   // The agents switched on (`engines`) and every agent the console knows, on or off (`agents`).
   const manifest = async (): Promise<EnginesResponse> => {
-    return { engines: looks.sort(host.manifests().map(item => looks.apply(item))), agents: looks.sort((await host.catalog()).map(item => looks.apply(item))), defaultCwd: config.defaultCwd, projectDir: ROOT, httpsPort: config.httpsPort || null, fileManager: fileManager(), dictation: await dictation.sources() };
+    return { engines: looks.sort(host.manifests().map(item => looks.apply(item))), agents: looks.sort((await host.catalog()).map(item => looks.apply(item))), defaultCwd: config.defaultCwd, projectDir: ROOT, httpsPort: config.httpsPort || null, fileManager: fileManager(), dictation: await dictation.sources(), queueDurable: runs.queueDurable, queueCap: QUEUE_CAP };
   };
   app.get('/api/engines', async (req, res) => res.json(await manifest()));
   // An engine has left the console: nothing of it is followed, read, sent or shown any more. What
@@ -367,6 +373,7 @@ async function createApp({ config = loadConfig(), host: given, hub = new EventHu
   app.post('/api/groups/:group/templates/preview', (req, res) => res.json(groups.previewTemplate(req.params.group, req.body)));
   app.post('/api/groups/:group/templates', (req, res) => res.status(202).json(groups.startTemplate(req.params.group, req.body)));
   app.post('/api/groups/:group/task/cancel', (req, res) => res.json(groups.cancel(req.params.group, req.body)));
+  app.post('/api/groups/:group/deliveries/:delivery/interrupt', async (req, res) => res.json(await groups.interruptDelivery(req.params.group, req.params.delivery)));
   app.get('/api/groups/:group/decisions', (req, res) => res.json(groups.decisions(req.params.group, Number(req.query.before) || undefined)));
   app.post('/api/groups/:group/prepare', async (req, res) => res.json(await groups.prepare(req.params.group)));
   app.post('/api/groups/:group/retry', (req, res) => res.json(groups.retry(req.params.group)));
@@ -488,6 +495,14 @@ async function createApp({ config = loadConfig(), host: given, hub = new EventHu
       res.json({ status: 'revealed' });
     } catch (err) { res.status(statusOf(err)).json({ error: errorField(err, 'status') ? messageOf(err) : '没能打开这个文件' }); }
   });
+  // Renames this chat through the desktop's official channel (capabilities.rename). Delete stays on the desktop.
+  app.put('/api/sessions/:engine/:id/name', async (req, res) => {
+    const engine = engineOf(req), title = String(str(get(req.body, 'title')) || '').trim().slice(0, 200);
+    if (!title) return res.status(400).json({ error: '请输入新的聊天标题' });
+    if (!engine.capabilities?.rename || typeof engine.rename !== 'function') return res.status(501).json({ error: '这个引擎不能在工作台改名' });
+    try { await engine.rename(req.params.id, title); res.json({ status: 'renamed', title }); }
+    catch (err) { res.status(statusOf(err)).json({ error: errorField(err, 'status') ? messageOf(err) : '没能给这个聊天改名' }); }
+  });
   // Takes the person to this chat in the engine's desktop app (capabilities.showInDesktop).
   app.post('/api/sessions/:engine/:id/show', async (req, res) => {
     const engine = engineOf(req);
@@ -608,7 +623,11 @@ async function createApp({ config = loadConfig(), host: given, hub = new EventHu
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href) createApp().then(context => {
   const config = loadConfig();
-  const servers = [context.app.listen(config.port, config.host, () => console.log(`Agent Frontdesk · http://${config.host}:${config.port}`))];
+  const servers = [context.app.listen(config.port, config.host, () => {
+    console.log(`Agent Frontdesk · http://${config.host}:${config.port}`);
+    const warning = lanBindWarning(config);
+    if (warning) console.warn(warning);
+  })];
   if (config.httpsPort) {
     try {
       const tls = ensureCertificate(config.certDir);

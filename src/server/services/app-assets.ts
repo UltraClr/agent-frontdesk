@@ -48,10 +48,18 @@ function appPlaces(asar: string): string[] {
   const at = asar.indexOf('.app/'), app = at < 0 ? asar : asar.slice(0, at + 4);
   return [app, path.join(os.homedir(), 'Applications', path.basename(app))];
 }
-/** The first of these paths that exists, as a plugin's `detect` answers. */
+/**
+ * The first of these paths that exists, as a plugin's `detect` answers.
+ * This is a presence object (`{ installed, where }`), not a path string. Do not pass it to
+ * APIs that want a path; use `firstExistingPath` (or `.where`) for that.
+ */
 function firstExisting(paths: Array<string | undefined>): PluginPresence {
   const where = paths.find(item => !!item && fs.existsSync(item));
   return where ? { installed: true, where } : { installed: false };
+}
+/** The first of these paths that exists, or `fallback` (default `""`) when none do. */
+function firstExistingPath(paths: Array<string | undefined>, fallback = ''): string {
+  return firstExisting(paths).where || fallback;
 }
 // An installed app's own icon, from where the platform keeps it: an .icns file (macOS; a list
 // of pictures, each a 4-letter type and a length, the modern ones whole PNG files — the one
@@ -81,4 +89,4 @@ function readAppIcon(file: string, size = 256): AssetFile | null {
   }
   return best ? { type: 'image/png', data: best.png } : null;
 }
-export { readAsarFile, readAppIcon, appPlaces, firstExisting };
+export { readAsarFile, readAppIcon, appPlaces, firstExisting, firstExistingPath };

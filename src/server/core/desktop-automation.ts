@@ -42,6 +42,9 @@ export interface HelperResult { ok: boolean; code?: string; error?: string; read
 /** `onProgress`: what the helper says while it is still at work (its lines marked `progress`: a chat's reply as it is written). */
 export interface RunOptions { input?: string | null; timeout?: number; env?: Record<string, string>; onProgress?: (seen: HelperResult) => void }
 export type HelperRunner = (file: string, args: string[], options: RunOptions) => Promise<HelperResult>;
+/** Compiles the helper (`swiftc` or `csc`). A thrown error's message (and `stderr` if present) is shown by `check()`. */
+export type HelperCompile = (command: string, args: string[], timeout: number) => Promise<void>;
+
 /** The desktop's own names for the settings a command applies, and the mode it acts in. */
 export interface DesktopFlags { model?: string; effort?: string; mode?: string; space?: string }
 export interface AutomationState { available: boolean; reason?: string; code?: string }
@@ -73,6 +76,27 @@ function helperResultOf(value: unknown, crashed: () => HelperResult): HelperResu
 }
 const DRIVER = path.join(NATIVE, 'ax-driver.swift');
 const WINDOWS_DRIVER = path.join(NATIVE, 'uia-driver.cs');
+/** Scratch files a compile leaves beside the helper binary (`base`, or `base.exe` on Windows). */
+function helperScratch(base: string, platform: string): string[] {
+  return platform === 'win32' ? [`${base}.tmp.exe`] : [`${base}.tmp`, `${base}.swift`];
+}
+function removeHelperScratch(base: string, platform: string): void {
+  for (const file of helperScratch(base, platform)) fs.rmSync(file, { force: true });
+}
+function compileDetail(err: unknown): string {
+  const stderr = text(get(err, 'stderr')) || '', stdout = text(get(err, 'stdout')) || '';
+  const message = err instanceof Error ? err.message : String(err || '');
+  return [stderr, stdout, message].filter(item => item.trim()).join('\n').trim().slice(0, 2000);
+}
+function defaultCompile(command: string, args: string[], timeout: number): Promise<void> {
+  return new Promise((resolve, reject) => {
+    execFile(command, args, { timeout, windowsHide: true, encoding: 'utf8' }, (err, stdout, stderr) => {
+      if (!err) return resolve();
+      const detail = [stderr, stdout, err.message].filter(item => String(item).trim()).join('\n').trim();
+      reject(Object.assign(new Error(detail || err.message), { stderr, stdout }));
+    });
+  });
+}
 // The csc.exe of .NET Framework 4.x (64-bit first), or null.
 function cscPath(windir = process.env['WINDIR'] || 'C:\\Windows'): string | null {
   for (const dir of ['Framework64', 'Framework']) {
@@ -160,7 +184,7 @@ export async function throughFullscreen(attempt: () => Promise<HelperResult>, { 
   return !result.ok && result.code === 'fullscreen' ? { ...result, error: FULLSCREEN_GAVE_UP } : result;
 }
 
-export interface AutomationOptions { engine: string; label?: string; cacheDir?: string; platform?: string; runner?: HelperRunner; parkMs?: number; warmEveryMs?: number }
+export interface AutomationOptions { engine: string; label?: string; cacheDir?: string; platform?: string; runner?: HelperRunner; compile?: HelperCompile; parkMs?: number; warmEveryMs?: number }
 /** A Windows park, as the helper reported it: `issues` names what it did not put back. */
 export interface ParkNote { at: number; command: string; ms: number; heldMs: number; grabs: number; issues: string[] }
 // A menu change holds the foreground about half a second (measured); several in one command, a few
@@ -177,7 +201,8 @@ export function parkIssues(park: Record<string, unknown>): string[] {
 }
 
 class DesktopAutomation {
-  engine: string; label: string; flow: string; profile: string; cacheDir: string; platform: string; runner: HelperRunner;
+  engine: string; label: string; flow: string; profile: string; cacheDir: string; platform: string; runner: HelperRunner; compile: HelperCompile;
+  compileError = '';
   binary: string | null; building: Promise<string | null> | null; state: AutomationState | null; checkedAt: number;
   queue: Promise<unknown>; waiting = 0;
   // The conversation the person had on screen before the desktop was left on its new-chat page.
@@ -192,11 +217,11 @@ class DesktopAutomation {
   controlsChecked = false;
   // engine: the flow and profile name ('claude' → claude-desktop.swift + profiles/claude.json);
   // label: how the person knows the app ("Claude 桌面版").
-  constructor({ engine, label, cacheDir = helperCacheDir(), platform = process.platform, runner = run, parkMs = 45_000, warmEveryMs = 10_000 }: AutomationOptions) {
+  constructor({ engine, label, cacheDir = helperCacheDir(), platform = process.platform, runner = run, compile = defaultCompile, parkMs = 45_000, warmEveryMs = 10_000 }: AutomationOptions) {
     this.engine = engine; this.label = label || engine; this.parkMs = parkMs; this.warmEveryMs = warmEveryMs;
     this.flow = path.join(NATIVE, `${engine}-desktop.swift`);
     this.profile = path.join(NATIVE, 'profiles', `${engine}.json`);
-    this.cacheDir = cacheDir; this.platform = platform; this.runner = runner;
+    this.cacheDir = cacheDir; this.platform = platform; this.runner = runner; this.compile = compile;
     this.binary = null; this.building = null; this.state = null; this.checkedAt = 0;
     this.queue = Promise.resolve();
   }
@@ -206,16 +231,21 @@ class DesktopAutomation {
     if (!this.building) this.building = (async () => {
       const source = Buffer.concat([fs.readFileSync(DRIVER), Buffer.from('\n'), fs.readFileSync(this.flow)]);
       const base = path.join(this.cacheDir, `${this.engine}-desktop-${createHash('sha1').update(source).digest('hex').slice(0, 12)}`);
-      if (!fs.existsSync(base)) {
-        fs.mkdirSync(this.cacheDir, { recursive: true });
-        // swiftc runs top-level code only from one file, so the driver and the flow become one.
-        fs.writeFileSync(`${base}.swift`, source);
-        await new Promise<void>((resolve, reject) => execFile('/usr/bin/xcrun', ['swiftc', '-O', `${base}.swift`, '-o', `${base}.tmp`], { timeout: 300000 }, err => err ? reject(err) : resolve()));
-        fs.renameSync(`${base}.tmp`, base); fs.rmSync(`${base}.swift`, { force: true });
-        this.prune(base);
+      try {
+        if (!fs.existsSync(base)) {
+          fs.mkdirSync(this.cacheDir, { recursive: true });
+          // swiftc runs top-level code only from one file, so the driver and the flow become one.
+          fs.writeFileSync(`${base}.swift`, source);
+          await this.compile('/usr/bin/xcrun', ['swiftc', '-O', `${base}.swift`, '-o', `${base}.tmp`], 300000);
+          fs.renameSync(`${base}.tmp`, base);
+          this.prune(base);
+        }
+        this.compileError = '';
+        return (this.binary = base);
+      } finally {
+        removeHelperScratch(base, 'darwin');
       }
-      return (this.binary = base);
-    })().catch(() => null).finally(() => { this.building = null; });
+    })().catch(err => { this.compileError = compileDetail(err); return null; }).finally(() => { this.building = null; });
     return this.building;
   }
   // Windows: the C# driver (uia-driver.cs) and the engine's flow (<engine>-desktop.cs, once there is
@@ -228,18 +258,23 @@ class DesktopAutomation {
       const hash = createHash('sha1');
       for (const file of sources) hash.update(fs.readFileSync(file)).update('\n');
       const base = path.join(this.cacheDir, `${this.engine}-desktop-${hash.digest('hex').slice(0, 12)}.exe`);
-      if (!fs.existsSync(base)) {
-        fs.mkdirSync(this.cacheDir, { recursive: true });
-        const csc = cscPath();
-        if (!csc) throw new Error('no csc.exe');
-        const tmp = `${base}.tmp.exe`;
-        await new Promise<void>((resolve, reject) => execFile(csc, ['/nologo', '/target:exe', '/langversion:5', '/platform:anycpu', '/optimize+', '/codepage:65001', `/out:${tmp}`,
-          '/reference:System.dll', '/reference:System.Core.dll', '/reference:System.Web.Extensions.dll', ...sources], { timeout: 300000, windowsHide: true }, err => err ? reject(err) : resolve()));
-        fs.renameSync(tmp, base);
-        this.prune(base);
+      try {
+        if (!fs.existsSync(base)) {
+          fs.mkdirSync(this.cacheDir, { recursive: true });
+          const csc = cscPath();
+          if (!csc) throw new Error('no csc.exe');
+          const tmp = `${base}.tmp.exe`;
+          await this.compile(csc, ['/nologo', '/target:exe', '/langversion:5', '/platform:anycpu', '/optimize+', '/codepage:65001', `/out:${tmp}`,
+            '/reference:System.dll', '/reference:System.Core.dll', '/reference:System.Web.Extensions.dll', ...sources], 300000);
+          fs.renameSync(tmp, base);
+          this.prune(base);
+        }
+        this.compileError = '';
+        return (this.binary = base);
+      } finally {
+        removeHelperScratch(base, 'win32');
       }
-      return (this.binary = base);
-    })().catch(() => null).finally(() => { this.building = null; });
+    })().catch(err => { this.compileError = compileDetail(err); return null; }).finally(() => { this.building = null; });
     return this.building;
   }
   // Every source version leaves a helper behind; the ones not built or run for a month are removed.
@@ -262,7 +297,8 @@ class DesktopAutomation {
     const file = await this.helper();
     const windows = this.platform === 'win32';
     let state: AutomationState;
-    if (!file) state = { available: false, reason: windows ? '桌面代发程序编译失败（需要 Windows 自带的 .NET Framework 4 的 csc.exe）' : '桌面代发程序编译失败（需要 Xcode 命令行工具：xcode-select --install）' };
+    const compileHint = windows ? '桌面代发程序编译失败（需要 Windows 自带的 .NET Framework 4 的 csc.exe）' : '桌面代发程序编译失败（需要 Xcode 命令行工具：xcode-select --install）';
+    if (!file) state = { available: false, reason: this.compileError ? `${compileHint}\n${this.compileError}` : compileHint };
     else {
       const result = await this.runner(file, ['check'], { timeout: 5000, env: { AX_PROFILE: this.profile } });
       state = !result.ok ? { available: false, ...(result.error !== undefined ? { reason: result.error } : {}) }
@@ -489,4 +525,4 @@ function newControlsOf(value: unknown): NewControl[] {
   });
 }
 
-export { DesktopAutomation, run, NOT_TRUSTED, newControlsOf };
+export { DesktopAutomation, run, NOT_TRUSTED, newControlsOf, helperScratch, removeHelperScratch };

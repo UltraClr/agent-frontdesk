@@ -353,7 +353,48 @@ namespace Frontdesk.Driver
         {
             object v;
             if (!windowsSpec.TryGetValue(key, out v)) profile.TryGetValue(key, out v);
-            return v is object[] ? ((object[])v).Select(o => Convert.ToString(o, CultureInfo.InvariantCulture)).ToList() : new List<string>();
+            return WordsOf(v);
+        }
+        static List<string> Words(string key)
+        {
+            object v;
+            if (!windowsSpec.TryGetValue(key, out v)) profile.TryGetValue(key, out v);
+            return WordsOf(v);
+        }
+        static List<string> WordsOf(object v)
+        {
+            if (v is string) { string s = (string)v; return s.Length > 0 ? new List<string> { s } : new List<string>(); }
+            if (v is object[]) return ((object[])v).Select(o => Convert.ToString(o, CultureInfo.InvariantCulture)).Where(s => !string.IsNullOrEmpty(s)).ToList();
+            if (v is System.Collections.IEnumerable && !(v is string))
+            {
+                List<string> list = new List<string>();
+                foreach (object o in (System.Collections.IEnumerable)v)
+                {
+                    string s = Convert.ToString(o, CultureInfo.InvariantCulture);
+                    if (!string.IsNullOrEmpty(s)) list.Add(s);
+                }
+                return list;
+            }
+            return new List<string>();
+        }
+        static List<string> Aliases(string word)
+        {
+            HashSet<string> outNames = new HashSet<string> { word };
+            object raw;
+            if (!profile.TryGetValue("labelAliases", out raw) || !(raw is Dictionary<string, object>)) return outNames.Where(s => s.Length > 0).ToList();
+            Dictionary<string, object> map = (Dictionary<string, object>)raw;
+            object listed;
+            if (map.TryGetValue(word, out listed)) foreach (string s in WordsOf(listed)) outNames.Add(s);
+            foreach (KeyValuePair<string, object> pair in map)
+            {
+                List<string> vals = WordsOf(pair.Value);
+                if (pair.Key == word || vals.Contains(word)) { outNames.Add(pair.Key); foreach (string s in vals) outNames.Add(s); }
+            }
+            return outNames.Where(s => s.Length > 0).ToList();
+        }
+        static bool NamedAny(Node e, List<string> names)
+        {
+            return names.Contains(e.Name) || names.Contains(Label(e));
         }
         static string appName { get { string n = Setting("name"); return n.Length > 0 ? n : "桌面版"; } }
         static List<Loc> LocatorList(string key, object value)
@@ -717,12 +758,21 @@ namespace Frontdesk.Driver
             return new Dictionary<string, object> { { "found", found }, { "ways", waysOut }, { "differ", differ }, { "drift", drift }, { "several", several } };
         }
         // Which conversation is on screen: the page's title, as ax-driver.swift's current() reads it.
+        // An engine may name a title-bar or sidebar control in the profile as "currentSession";
+        // when that locator is present it is the source of truth, and the page's title is not used.
         static string modeTitleSuffix;   // the mode a command acts in may name its pages its own way (spaces.titleSuffix)
         static string Current()
         {
             string suffix = modeTitleSuffix ?? Setting("titleSuffix");
             List<string> blank = Settings("blankTitles");
             ReadPage();
+            if (Setting("currentSession").Length > 0)
+            {
+                Node found = Find("currentSession");
+                if (found == null) return "";
+                string named = found.Name;
+                return blank.Contains(named) ? "" : named;
+            }
             foreach (Node page in nodes.Where(n => n.ControlType == CT_Document))
             {
                 string title = page.Name;
@@ -1424,8 +1474,26 @@ namespace Frontdesk.Driver
             Trace("page " + (ready ? "ready" : pageEmpty ? "empty" : "not ready") + " (" + nodes.Count + " elements)");
             return ready;
         }
+        // The tree can still be mid-build while the window is already on screen. WaitReady already
+        // waited once; if it is still empty, reread a few times before giving up.
+        static bool RecoverEmptyPage()
+        {
+            if (!pageEmpty || !OnScreen()) return !pageEmpty;
+            for (int i = 0; i < 3; i++)
+            {
+                Thread.Sleep(400);
+                Stale(); ReadPage();
+                List<string> anchors = Settings("refreshAnchors");
+                bool ready = anchors.Count == 0 ? nodes.Count >= 40 : anchors.Any(a => FindAll(a).Count > 0);
+                pageEmpty = !ready && nodes.Count < 40;
+                if (!pageEmpty) return true;
+            }
+            return false;
+        }
         static void FailPageEmpty()
         {
+            RecoverEmptyPage();
+            if (!pageEmpty) return;
             FailIfHidden();
             Fail("page_empty", OnScreen() && !Parking.Active && !Parking.Front
                 ? appName + "的窗口被别的窗口完全挡住，或者刚启动后还没显示过，页面没有接进 UI Automation：把它的窗口切到前台看一眼再发"
@@ -2139,13 +2207,13 @@ namespace Frontdesk.Driver
         // ---- a question card in the chat: its question, its options, Submit and Skip ----
         static List<Node> QuestionCards()
         {
-            string submit = Setting("questionSubmit");
+            List<string> submit = Words("questionSubmit");
             ReadPage();
             // On Windows every box reports the ARIA role "group" (on the Mac only the card's own does), and the
             // options are buttons ("A <description>"), not checkboxes. So a card is the nearest box around a
             // Submit button that holds options and is named (by its question); else the nearest with options.
             List<Node> cards = new List<Node>();
-            foreach (Node button in nodes.Where(b => RoleIs(b, "AXButton") && b.Name == submit))
+            foreach (Node button in nodes.Where(b => RoleIs(b, "AXButton") && NamedAny(b, submit)))
             {
                 Node withOptions = null;
                 for (int up = button.Parent, i = 0; up >= 0 && i < 6; up = nodes[up].Parent, i++)
@@ -2162,8 +2230,8 @@ namespace Frontdesk.Driver
         }
         static IEnumerable<Node> QuestionOptions(Node card)
         {
-            string submit = Setting("questionSubmit"), skip = Setting("questionSkip");
-            return Within(card).Where(n => n.ControlType == CT_CheckBox || n.ControlType == CT_RadioButton || (RoleIs(n, "AXButton") && n.Name.Length > 0 && n.Name != submit && n.Name != skip));
+            List<string> submit = Words("questionSubmit"), skip = Words("questionSkip");
+            return Within(card).Where(n => n.ControlType == CT_CheckBox || n.ControlType == CT_RadioButton || (RoleIs(n, "AXButton") && n.Name.Length > 0 && !submit.Contains(n.Name) && !skip.Contains(n.Name)));
         }
         static string[] AnswerCard(string question, string option)
         {
@@ -2172,7 +2240,7 @@ namespace Frontdesk.Driver
             Node card = cards.FirstOrDefault(c => c.Name == question) ?? (cards.Count == 1 ? cards[0] : null);
             if (card == null)
             {
-                if (tracing) foreach (Node b in nodes.Where(x => RoleIs(x, "AXButton") && x.Name == Setting("questionSubmit")))
+                if (tracing) foreach (Node b in nodes.Where(x => RoleIs(x, "AXButton") && NamedAny(x, Words("questionSubmit"))))
                     for (int up = b.Parent, i = 0; up >= 0 && i < 6; up = nodes[up].Parent, i++)
                         Trace("around Submit, " + i + " up: " + string.Join(", ", Within(nodes[up]).Where(n => n.Index != up).GroupBy(n => (ControlTypeNames.ContainsKey(n.ControlType) ? ControlTypeNames[n.ControlType] : n.ControlType.ToString(CultureInfo.InvariantCulture)) + "/" + n.AriaRole).Select(g => g.Key + "×" + g.Count())) + " | named: " + string.Join(" ; ", Within(nodes[up]).Where(n => n.Name.Length > 0 && n.ControlType != CT_Text && n.Index != up).Take(8).Select(n => n.Name.Length > 30 ? n.Name.Substring(0, 30) : n.Name)));
                 return new[] { "no_question", appName + "里没有在等回答的这个问题" };
@@ -2208,8 +2276,8 @@ namespace Frontdesk.Driver
                 Node picked = choice();
                 if (picked == null || !Checked(picked)) { HoldForeground(false); return new[] { "not_picked", "没能在" + appName + "的问题卡片上选中「" + option + "」，没有提交" }; }
             }
-            string doneName = Setting(option == null ? "questionSkip" : "questionSubmit");
-            Func<Node> done = () => { Node box = currentCard(); return box == null ? null : Within(box).FirstOrDefault(n => RoleIs(n, "AXButton") && n.Name == doneName); };
+            List<string> doneNames = Words(option == null ? "questionSkip" : "questionSubmit");
+            Func<Node> done = () => { Node box = currentCard(); return box == null ? null : Within(box).FirstOrDefault(n => RoleIs(n, "AXButton") && NamedAny(n, doneNames)); };
             if (done() == null) return new[] { "no_submit", appName + "的问题卡片上没有找到提交按钮" };
             // Submit (or Skip) the same way, still held. A press that was taken takes the card away: nothing is
             // left to press twice.
@@ -2333,7 +2401,7 @@ namespace Frontdesk.Driver
         static List<PageControl> PageControls()
         {
             ReadPage();
-            string heading = Setting("newPageHeading"); List<string> skip = Settings("newPageSkip"), skipToggles = Settings("newPageSkipToggles");
+            List<string> headings = Words("newPageHeading"); List<string> skip = Settings("newPageSkip"), skipToggles = Settings("newPageSkipToggles");
             Node togglesAfter = Find(Setting("newPageTogglesAfter")), startAt = Find(Setting("newPageStart")), menusEnd = Find(Setting("newPageMenusBefore"));
             Node toggleBox = Find(Setting("newPageSkipTogglesInside"));
             HashSet<Node> composerToggles = toggleBox == null ? new HashSet<Node>() : new HashSet<Node>(Within(toggleBox).Where(n => n.ControlType == CT_CheckBox));
@@ -2342,7 +2410,7 @@ namespace Frontdesk.Driver
             List<PageControl> found = new List<PageControl>();
             foreach (Node e in nodes)
             {
-                if (!started && (startAt != null ? e == startAt : e.AriaRole == "heading" && Label(e).StartsWith(heading, StringComparison.Ordinal))) { started = true; page = DocOf(e); }
+                if (!started && (startAt != null ? e == startAt : e.AriaRole == "heading" && headings.Any(h => Label(e).StartsWith(h, StringComparison.Ordinal)))) { started = true; page = DocOf(e); }
                 if (!started || DocOf(e) != page) continue;
                 if (togglesAfter != null && e == togglesAfter) afterPrompt = true;
                 if (menusEnd != null && e == menusEnd) menusOver = true;
@@ -2353,7 +2421,7 @@ namespace Frontdesk.Driver
             }
             return found;
         }
-        static PageControl PageControlNamed(string label) { return PageControls().FirstOrDefault(c => c.Label == label); }
+        static PageControl PageControlNamed(string label) { HashSet<string> names = new HashSet<string>(Aliases(label)); return PageControls().FirstOrDefault(c => names.Contains(c.Label)); }
         static List<PageChoice> PageChoices(PageControl control)
         {
             ReadPage();
@@ -2419,7 +2487,10 @@ namespace Frontdesk.Driver
             try { return Path.GetFullPath(v).TrimEnd('\\', '/'); } catch { return v; }
         }
         static bool Shows(string value, string option) { return value == option || (IsPath(option) && IsPath(value) && string.Equals(StandardPath(value), StandardPath(option), StringComparison.OrdinalIgnoreCase)); }
-        static bool Lists(string label, string option) { return label == option || (IsPath(option) && string.Equals(label, Path.GetFileName(StandardPath(option)), StringComparison.OrdinalIgnoreCase)); }
+        static bool Lists(string label, string option) {
+            if (Aliases(option).Contains(label) || Aliases(label).Contains(option)) return true;
+            return label == option || (IsPath(option) && string.Equals(label, Path.GetFileName(StandardPath(option)), StringComparison.OrdinalIgnoreCase));
+        }
         static string[] PickOnPage(string label, string option)
         {
             PageControl item = PageControlNamed(label);

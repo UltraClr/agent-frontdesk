@@ -109,6 +109,14 @@ DeepSeek Harness 可以加入侧栏，由总控按需查找会话、读取进展
 
 要并行运行独立实例，启动前将 `BRIDGE_COORDINATOR_PROFILE` 设为自选名称（例如 `test`），并通过 `PORT` 选择空闲端口。该实例的总控目录位于 `agent-frontdesk/profiles/<名称>/`。若也要隔离设置，为各实例指定不同的 `BRIDGE_SETTINGS_FILE`。
 
+若要做只开某一个引擎的隔离预览，且不要把本机已安装的其他引擎也拉起来，请把 `BRIDGE_SETTINGS_FILE` 指向一份只列出你要开的引擎、并标明封闭名单的文件：
+
+```json
+{ "closedAgents": true, "agents": { "codex": true } }
+```
+
+也可以在使用该设置文件时设置 `BRIDGE_CLOSED_AGENTS=1`。如果文件里只有 `"agents": { "codex": true }`、没有 `closedAgents`，本机已安装的其他引擎仍会被自动打开。日常使用的工作台配置不要加 `closedAgents`，这样以后新装的应用仍会出现。
+
 在侧栏点「记住会话」，告诉总控你关心的项目、话题或任务。总控可以按会话正在做的事留一句说明，也可以使用你给的别名。派过任务的会话会自动记住。以后直接说「让整理访谈的那个会话补上昨天的记录」，总控会找回原会话。有多个匹配时会先让你选。每个总控的列表单独保存，重启后仍可使用。本地工具用 `track` 记住会话、`workers` 查看列表、`untrack` 取消登记。展开派发记录可查看原指令、目标的回复或投递错误。目标桌面确认收到后，点「打开目标会话」可定位到那一轮。你要求收到回复后继续处理时，工具通过 `send` 的 `followUp: true` 唤起总控接着做。无法关联到原回复的记录可在总控对话底部查看。
 
 #### 群聊
@@ -169,6 +177,8 @@ Frontdesk 是跑在你电脑上的一个小服务。它读各家桌面应用留�
 | `BRIDGE_UPLOADS_DIR` | 附件存放位置 | 项目里的 `uploads/` |
 | `BRIDGE_EXPORTS_DIR` | 引用的聊天太长、消息里做了精简时，完整记录写成 Markdown 的存放位置（保留 30 天） | 项目里的 `exports/` |
 | `BRIDGE_SETTINGS_FILE` | 哪些 AI 开着、它们的名字和顺序存在哪 | 项目里的 `.frontdesk.json` |
+| `BRIDGE_CLOSED_AGENTS` | 设为 `1` / `true` / `yes` 时，只启动设置文件里明确为 `true` 的引擎 | 不设置（日常工作台仍会自动打开未写入的已安装引擎） |
+| `BRIDGE_TOKEN` | 若设置，非本机的 API 请求必须带上这个令牌 | 不设置 |
 | `BRIDGE_COORDINATOR_PROFILE` | 区分不同实例的总控、群聊和微信绑定 | 无名称的默认配置 |
 | `BRIDGE_PLUGIN_DIR` | 从哪个目录加载插件 | `dist/server/plugins` |
 | `BRIDGE_MODEL_CATALOG` | 给列不出自己模型的 AI 用的模型 ID JSON 文件 | 无 |
@@ -187,7 +197,7 @@ Frontdesk 是跑在你电脑上的一个小服务。它读各家桌面应用留�
 
 ## 安全与隐私
 
-- 服务只监听本机，没有登录，不要把它暴露到公网
+- 服务只监听本机，没有登录，不要把它暴露到公网。如果把 `HOST` 绑到非回环地址，请设置 `BRIDGE_TOKEN`，否则发送、停止和文件预览接口在局域网上是没有鉴权的（启动时会打印警告）。
 - 聊天都留在你的电脑上，没有遥测，也没有我们的服务器
 - 语音输入和额度用的是 Claude Code 自己的登录信息，只在服务端读取
 - 在 macOS 上，辅助功能权限给的是运行 Frontdesk 的那个终端（Windows 使用 UI Automation，无需系统级辅助功能授权）

@@ -747,6 +747,27 @@ class ClaudeBridge {
     return sessions.sort((a, b) => Date.parse(String(b.updatedAt)) - Date.parse(String(a.updatedAt)));
   }
 
+  /** Desktop permission or computer-use dialogs already visible in session records. These stay on the desktop. */
+  listWaiting(): import('../shared/inbox.js').NativePendingRequest[] {
+    const out: import('../shared/inbox.js').NativePendingRequest[] = [];
+    for (const meta of this.desktopIndex().filter(item => !item.isArchived)) {
+      const id = meta.id;
+      if (!id) continue;
+      const parsed = this.parse(id), latest = parsed?.turns.at(-1);
+      if (!parsed || !latest || !sessionRunning(meta, parsed)) continue;
+      const step = awaitingStep(latest, meta, parsed);
+      if (!step) continue;
+      const card = awaitingCard(step);
+      out.push({
+        sessionId: id, kind: card.kind || 'approval', requestId: card.id,
+        sessionTitle: meta.title || parsed.title || latest.userPrompt.slice(0, 60),
+        title: card.title, project: meta.cwd || parsed.cwd,
+        since: Date.parse(String(latest.timestamp)) || parsed.mtimeMs, desktopOnly: true,
+      });
+    }
+    return out;
+  }
+
   // Every transcript the CLI and the desktop wrote, by session id (the two share ~/.claude/projects).
   private terminalCache?: { until: number; files: Map<string, string> };
   private terminalFiles(): Map<string, string> {

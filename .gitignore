@@ -7,6 +7,10 @@ exports/
 # What the person chose in the console (which agents are switched on)
 .frontdesk.json
 
+# Workbench send queue (unsent prompts for this checkout)
+.frontdesk-queue.json
+*-queue.json
+
 # Local design-review captures of real chats, local tooling
 .taste-skill/
 .claude/settings.local.json

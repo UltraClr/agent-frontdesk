@@ -339,6 +339,27 @@ test('native history observer publishes changes and releases its subscription', 
   assert.equal(at(received, -1).type, 'session.snapshot'); assert.equal(dig(at(received, -1).data, 'turns', 0, 'messages', 0, 'text'), 'second');
   assert.equal(observer.observers.size, 0); observer.dispose();
 });
+test('native history observer polls rarely when the engine already watches the session', async () => {
+  const host = new PluginHost(), hub = new EventHub();
+  let reads = 0, notify: (() => void) | undefined;
+  host.register(fake<Engine>({ ...required, id: 'native',
+    read: async () => { reads++; return fake<History>({ session: fake<UnifiedSession>({ id: 's' }), turns: [fake<UnifiedTurn>({ id: 't', assistantReply: 'x' })] }); },
+    watchSession: (_id, changed) => { notify = changed; return () => { notify = undefined; }; },
+  }));
+  const observer = new SessionObserver(host, hub, noRuns(), { intervalMs: 20, fallbackMs: 10_000 });
+  const release = observer.acquire('native', 's');
+  await new Promise(resolve => setTimeout(resolve, 30));
+  const afterStart = reads;
+  assert.ok(afterStart >= 1, 'the first read still happens immediately');
+  await new Promise(resolve => setTimeout(resolve, 80));
+  assert.equal(reads, afterStart, 'no tight poll when watchSession is provided');
+  notify?.();
+  await new Promise(resolve => setTimeout(resolve, 350));
+  assert.ok(reads > afterStart, 'a watch notification still triggers a read');
+  release();
+  assert.equal(observer.observers.size, 0);
+  observer.dispose();
+});
 test('SQLite reader reads with bound parameters and rejects writes', (t) => {
   const Database = __node_sqlite.DatabaseSync;
   const { readSqlite } = __services_sqlite_reader;

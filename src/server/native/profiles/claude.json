@@ -47,11 +47,39 @@
     "modelMenu",
     "chatPane"
   ],
-  "newPageHeading": "New session",
+  "newPageHeading": [
+    "New session",
+    "Nueva sesión",
+    "Neue Sitzung",
+    "Nouvelle session",
+    "नया सत्र",
+    "Sesi Baru",
+    "Nuova sessione",
+    "新規セッション",
+    "새 대화",
+    "Nova sessão"
+  ],
   "newPageSkip": [
     "Model",
     "Permissions",
-    "Usage"
+    "Usage",
+    "Permisos",
+    "Berechtigungen",
+    "Autorisations",
+    "अनुमतियाँ",
+    "Izin",
+    "Autorizzazioni",
+    "権限",
+    "권한",
+    "Permissões",
+    "Uso",
+    "Nutzung",
+    "Utilisation",
+    "उपयोग",
+    "Penggunaan",
+    "Utilizzo",
+    "使用量",
+    "사용량"
   ],
   "newPageTogglesAfter": "composer",
   "newPageSkipToggles": [
@@ -61,8 +89,29 @@
   "newPageMenusBefore": "modelMenu",
   "newPageSkipTogglesInside": "composerBox",
   "trustHeading": "Trust this workspace",
-  "questionSubmit": "Submit",
-  "questionSkip": "Skip",
+  "questionSubmit": [
+    "Submit",
+    "Enviar",
+    "Absenden",
+    "Envoyer",
+    "जमा करें",
+    "Kirim",
+    "Invia",
+    "送信",
+    "제출"
+  ],
+  "questionSkip": [
+    "Skip",
+    "Omitir",
+    "Überspringen",
+    "Passer",
+    "छोड़ें",
+    "Lewati",
+    "Salta",
+    "スキップ",
+    "건너뛰기",
+    "Pular"
+  ],
   "moreModelsItem": "More models",
   "effortItem": "Effort",
   "efforts": [
@@ -236,6 +285,110 @@
       {
         "role": "AXButton",
         "name": "Switch model"
+      },
+      {
+        "role": "AXButton",
+        "name": "Cambiar modelo"
+      },
+      {
+        "role": "AXButton",
+        "name": "Modell wechseln"
+      },
+      {
+        "role": "AXButton",
+        "name": "Changer de modèle"
+      },
+      {
+        "role": "AXButton",
+        "name": "मॉडल स्विच करें"
+      },
+      {
+        "role": "AXButton",
+        "name": "Ganti model"
+      },
+      {
+        "role": "AXButton",
+        "name": "Cambia modello"
+      },
+      {
+        "role": "AXButton",
+        "name": "モデルを切り替え"
+      },
+      {
+        "role": "AXButton",
+        "name": "モデルを切り替える"
+      },
+      {
+        "role": "AXButton",
+        "name": "모델 전환"
+      },
+      {
+        "role": "AXButton",
+        "name": "모델 변경"
+      },
+      {
+        "role": "AXButton",
+        "name": "Trocar modelo"
+      },
+      {
+        "role": "AXButton",
+        "name": "Alternar modelo"
+      },
+      {
+        "role": "AXButton",
+        "name": "Switch model?"
+      },
+      {
+        "role": "AXButton",
+        "name": "Modell wechseln?"
+      },
+      {
+        "role": "AXButton",
+        "name": "¿Cambiar modelo?"
+      },
+      {
+        "role": "AXButton",
+        "name": "¿Cambiar de modelo?"
+      },
+      {
+        "role": "AXButton",
+        "name": "Changer de modèle ?"
+      },
+      {
+        "role": "AXButton",
+        "name": "मॉडल स्विच करें?"
+      },
+      {
+        "role": "AXButton",
+        "name": "मॉडल बदलें?"
+      },
+      {
+        "role": "AXButton",
+        "name": "Ganti model?"
+      },
+      {
+        "role": "AXButton",
+        "name": "Cambiare modello?"
+      },
+      {
+        "role": "AXButton",
+        "name": "モデルを切り替えますか？"
+      },
+      {
+        "role": "AXButton",
+        "name": "모델을 변경하시겠습니까?"
+      },
+      {
+        "role": "AXButton",
+        "name": "모델을 전환하시겠습니까?"
+      },
+      {
+        "role": "AXButton",
+        "name": "Alternar modelo?"
+      },
+      {
+        "role": "AXButton",
+        "name": "Trocar modelo?"
       }
     ],
     "sendNow": {
@@ -256,6 +409,34 @@
       {
         "role": "AXPopUpButton",
         "prefix": "Model:"
+      },
+      {
+        "role": "AXPopUpButton",
+        "prefix": "Modelo:"
+      },
+      {
+        "role": "AXPopUpButton",
+        "prefix": "Modell:"
+      },
+      {
+        "role": "AXPopUpButton",
+        "prefix": "Modèle :"
+      },
+      {
+        "role": "AXPopUpButton",
+        "prefix": "मॉडल:"
+      },
+      {
+        "role": "AXPopUpButton",
+        "prefix": "Modello:"
+      },
+      {
+        "role": "AXPopUpButton",
+        "prefix": "モデル:"
+      },
+      {
+        "role": "AXPopUpButton",
+        "prefix": "모델:"
       },
       {
         "role": "AXPopUpButton",
@@ -361,5 +542,100 @@
       "role": "AXHeading",
       "name": "{project}"
     }
+  },
+  "labelAliases": {
+    "Folder": [
+      "Carpeta",
+      "Ordner",
+      "Dossier",
+      "फ़ोल्डर",
+      "Cartella",
+      "フォルダ",
+      "폴더",
+      "Pasta"
+    ],
+    "Environment": [
+      "Entorno",
+      "Ambiente",
+      "Umgebung",
+      "Environnement",
+      "वातावरण",
+      "Lingkungan",
+      "環境",
+      "환경"
+    ],
+    "This computer": [
+      "Dieser Computer",
+      "Esta computadora",
+      "Este equipo",
+      "Cet ordinateur.",
+      "यह कंप्यूटर",
+      "Komputer ini",
+      "Questo computer",
+      "このコンピューター",
+      "이 컴퓨터",
+      "Este computador"
+    ],
+    "Switch model": [
+      "Cambiar modelo",
+      "Modell wechseln",
+      "Changer de modèle",
+      "मॉडल स्विच करें",
+      "Ganti model",
+      "Cambia modello",
+      "モデルを切り替え",
+      "モデルを切り替える",
+      "모델 전환",
+      "모델 변경",
+      "Trocar modelo",
+      "Alternar modelo"
+    ],
+    "Switch model?": [
+      "Modell wechseln?",
+      "¿Cambiar modelo?",
+      "¿Cambiar de modelo?",
+      "Changer de modèle ?",
+      "मॉडल स्विच करें?",
+      "मॉडल बदलें?",
+      "Ganti model?",
+      "Cambiare modello?",
+      "モデルを切り替えますか？",
+      "모델을 변경하시겠습니까?",
+      "모델을 전환하시겠습니까?",
+      "Alternar modelo?",
+      "Trocar modelo?"
+    ],
+    "Submit": [
+      "Enviar",
+      "Absenden",
+      "Envoyer",
+      "जमा करें",
+      "Kirim",
+      "Invia",
+      "送信",
+      "제출"
+    ],
+    "Skip": [
+      "Omitir",
+      "Überspringen",
+      "Passer",
+      "छोड़ें",
+      "Lewati",
+      "Salta",
+      "スキップ",
+      "건너뛰기",
+      "Pular"
+    ],
+    "New session": [
+      "Nueva sesión",
+      "Neue Sitzung",
+      "Nouvelle session",
+      "नया सत्र",
+      "Sesi Baru",
+      "Nuova sessione",
+      "新規セッション",
+      "새 대화",
+      "Nova sessão"
+    ]
   }
 }

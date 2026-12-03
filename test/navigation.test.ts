@@ -37,13 +37,36 @@ test('coordinator sessions show the latest unfinished task per engine and sessio
 });
 
 test('drafts are isolated by engine and session and survive page reload', async () => {
-  const { DraftBook, viewKey } = await import('../src/client/js/navigation.js'); const sessionStorage = storage();
-  const drafts = new DraftBook(sessionStorage), codex = viewKey('codex', 'same-id'), claude = viewKey('claude', 'same-id');
-  drafts.set(codex, { text: '未发送的架构需求', attachments: [{ filename: 'context.md' }], model: 'model', effort: 'high', selectionStart: 4 });
+  const { DraftBook, viewKey } = await import('../src/client/js/navigation.js'); const localStorage = storage();
+  const drafts = new DraftBook(localStorage), codex = viewKey('codex', 'same-id'), claude = viewKey('claude', 'same-id');
+  drafts.set(codex, { text: '未发送的架构需求', attachments: [{ filename: 'context.md', url: '/uploads/context.md' }], model: 'model', effort: 'high', selectionStart: 4 });
   drafts.set(claude, { text: '另一份未发送内容', attachments: [] });
-  const restored = new DraftBook(sessionStorage);
+  const restored = new DraftBook(localStorage);
   assert.equal(restored.get(codex).text, '未发送的架构需求'); assert.equal(restored.get(claude).text, '另一份未发送内容');
   assert.equal(at(restored.get(codex).attachments, 0).filename, 'context.md'); assert.equal(restored.get(codex).effort, 'high');
+});
+test('drafts keep only reusable upload refs and sync from another tab', async () => {
+  const { DraftBook, reusableAttachment, tabTitle, shouldNotify, matchesSessionQuery, sessionSearchHaystack } = await import('../src/client/js/navigation.js');
+  assert.equal(reusableAttachment({ filename: '../secret', url: '/uploads/x' }), null);
+  assert.equal(reusableAttachment({ filename: 'ok.png', url: 'https://example/ok.png' }), null);
+  assert.deepEqual(reusableAttachment({ filename: 'ok.png', url: '/uploads/ok.png', originalname: 'ok.png' }), { filename: 'ok.png', url: '/uploads/ok.png', originalname: 'ok.png' });
+  assert.equal(reusableAttachment({ filename: 'ref.md', reference: { agent: 'Codex', title: '计划', turns: 2, tokens: 9 } })?.reference?.title, '计划');
+  const store = storage();
+  const first = new DraftBook(store);
+  first.set('a', { text: 'keep', attachments: [{ filename: 'ok.png', url: '/uploads/ok.png' }, { filename: 'drop me' }] });
+  const second = new DraftBook(store);
+  assert.deepEqual(second.get('a').attachments.map(item => item.filename), ['ok.png']);
+  first.set('a', { text: 'from other tab', attachments: [] });
+  const sync = second.syncFromStorage('a');
+  assert.equal(sync.currentChanged, true);
+  assert.equal(second.get('a').text, 'from other tab');
+  assert.equal(tabTitle('Agent Frontdesk', { unread: 2, running: 1, waiting: 1, current: '发布计划' }), '! ● (2) 发布计划');
+  assert.equal(tabTitle('Agent Frontdesk', {}), 'Agent Frontdesk');
+  assert.equal(shouldNotify({ hidden: true, engine: 'codex', sessionId: 'b', currentEngine: 'codex', currentSession: 'a' }), true);
+  assert.equal(shouldNotify({ hidden: true, engine: 'codex', sessionId: 'a', currentEngine: 'codex', currentSession: 'a' }), false);
+  assert.equal(shouldNotify({ hidden: false, engine: 'codex', sessionId: 'b', currentEngine: 'codex', currentSession: 'a' }), false);
+  assert.equal(matchesSessionQuery(sessionSearchHaystack({ title: '发布', cwd: '/work/app', metadata: { group: { id: 'p', name: 'frontend', cwd: '/work/app' } } }, '发布'), 'frontend'), true);
+  assert.equal(matchesSessionQuery('发布 /work/app', 'body text not here'), false);
 });
 test('late uploads and late send success update their owning draft and keep subsequent typing', async () => {
   const { DraftBook } = await import('../src/client/js/navigation.js'); const drafts = new DraftBook(storage());
@@ -51,7 +74,7 @@ test('late uploads and late send success update their owning draft and keep subs
   drafts.set('b', { text: 'other session', attachments: [] });
   drafts.set('a', { text: 'new draft typed while sending', attachments: [{ filename: 'sent' }] });
   drafts.append('a', [{ filename: 'late-upload' }]); drafts.clearSent('a', 'original', [{ filename: 'sent' }]);
-  assert.equal(drafts.get('a').text, 'new draft typed while sending'); assert.deepEqual(drafts.get('a').attachments, [{ filename: 'late-upload' }]); assert.equal(drafts.get('b').text, 'other session');
+  assert.equal(drafts.get('a').text, 'new draft typed while sending'); assert.deepEqual(drafts.get('a').attachments, [{ filename: 'late-upload', url: '/uploads/late-upload' }]); assert.equal(drafts.get('b').text, 'other session');
 });
 test('unread completions select the relevant chat, clear only on reading and persist across reload', async () => {
   const { ReadMarkers, preferredSession } = await import('../src/client/js/navigation.js'); const local = storage(), markers = new ReadMarkers(local);

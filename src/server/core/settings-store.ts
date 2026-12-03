@@ -9,19 +9,25 @@ import { bag, get, list, messageOf, parseJson, str } from '../../shared/guards.j
 // its agent in without anyone editing a file.
 //   { "agents": { "claude": true, "antigravity": false }, "order": ["claude", "codex"],
 //     "custom": { "codex": { "label": "Blue", "idle": "codex-idle-3fa1c2d4e5.png" } } }
+// An isolation or preview file may also set `"closedAgents": true`. Then only agents explicitly
+// set to true are started; ones with no entry stay off. The ordinary workbench file omits this,
+// so installing an app later still brings its agent in. The field is kept if it was already there
+// (write copies unknown keys), and is never added just because the process was started with
+// BRIDGE_CLOSED_AGENTS.
 export interface CustomChoice { label?: string; idle?: string; working?: string }
-interface Choices { agents: Map<string, boolean>; order: string[]; custom: Map<string, CustomChoice>; read: Map<string, number> }
+interface Choices { agents: Map<string, boolean>; order: string[]; custom: Map<string, CustomChoice>; read: Map<string, number>; closedAgents: boolean }
 const FIELDS = ['label', 'idle', 'working'] as const;
 class SettingsStore {
   file: string; private choices: Choices | null = null;
   constructor(file = '') { this.file = file; }
   private read(): Choices {
     if (this.choices) return this.choices;
-    const choices: Choices = { agents: new Map(), order: [], custom: new Map(), read: new Map() };
+    const choices: Choices = { agents: new Map(), order: [], custom: new Map(), read: new Map(), closedAgents: false };
     // A missing or unreadable file is "nothing chosen yet"; an entry of the wrong shape is skipped.
     try {
       const saved = parseJson(fs.readFileSync(this.file, 'utf8'));
       for (const [id, on] of Object.entries(bag(get(saved, 'agents')) || {})) if (typeof on === 'boolean') choices.agents.set(id, on);
+      choices.closedAgents = get(saved, 'closedAgents') === true;
       for (const [key, at] of Object.entries(bag(get(saved, 'read')) || {})) {
         if (typeof at === 'number' && Number.isFinite(at) && at > 0) choices.read.set(key, at);
       }
@@ -36,6 +42,8 @@ class SettingsStore {
   }
   /** The person's choice for this agent; undefined when they made none. */
   agent(id: string): boolean | undefined { return this.read().agents.get(id); }
+  /** Whether this file is a closed list: only agents set to true are started. */
+  closedAgents(): boolean { return this.read().closedAgents; }
   readMarkers(): Record<string, number> { return Object.fromEntries(this.read().read); }
   markRead(engine: string, id: string, at: number): number {
     const key = JSON.stringify([engine, id]), markers = this.read().read;

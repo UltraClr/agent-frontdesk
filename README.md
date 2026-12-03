@@ -109,6 +109,14 @@ The agent icons below open their regular chats. Ask the coordinator to find an e
 
 To run a separate instance, set `BRIDGE_COORDINATOR_PROFILE` to a name such as `test` and set `PORT` to a free port before starting Frontdesk. Coordinator projects for that profile live under `agent-frontdesk/profiles/<name>/`. Use a different `BRIDGE_SETTINGS_FILE` if the instances should also have separate settings.
 
+To run a single-engine preview that does not also start every other desktop app installed on the machine, point `BRIDGE_SETTINGS_FILE` at a file that lists only the engines you want and marks the list as closed:
+
+```json
+{ "closedAgents": true, "agents": { "codex": true } }
+```
+
+Or set `BRIDGE_CLOSED_AGENTS=1` with that settings file. A file that only has `"agents": { "codex": true }` without `closedAgents` still auto-enables other installed engines; the ordinary workbench file should omit `closedAgents` so a newly installed app still appears.
+
 Click **Remember chats** and describe a project, topic, or task. The coordinator can save any matching chat with a short description and an optional alias. Delegating work also remembers the target chat. Later you can say “Have the chat that collected the interviews add yesterday’s notes.” The coordinator checks its saved chats and asks you to choose if several fit. Each coordinator keeps its own list across restarts. Its local tool supports `track`, `workers`, and `untrack`. Expand a dispatch receipt to see the instruction, the target’s reply, or a delivery error. Once the desktop confirms delivery, **Open target chat** takes you to that turn. When you ask the coordinator to act on a reply, the tool uses `send` with `followUp: true` to start a follow-up turn. Receipts without a known source turn appear in the dispatch history at the bottom of the conversation.
 
 #### Groups
@@ -169,6 +177,8 @@ All optional. Frontdesk finds standard install locations by itself.
 | `BRIDGE_UPLOADS_DIR` | Where attachments are stored | `uploads/` in the project |
 | `BRIDGE_EXPORTS_DIR` | Where the whole record of a long chat you refer to is written as Markdown, when the message carries it shortened (kept 30 days) | `exports/` in the project |
 | `BRIDGE_SETTINGS_FILE` | Where it keeps which AIs are on, their names and order | `.frontdesk.json` in the project |
+| `BRIDGE_CLOSED_AGENTS` | When `1` / `true` / `yes`, only agents set to `true` in the settings file are started | unset (ordinary workbench auto-enables installed engines with no entry) |
+| `BRIDGE_TOKEN` | Token required of API clients that are not on this machine, when set | unset |
 | `BRIDGE_COORDINATOR_PROFILE` | Name for an instance's coordinator, group and WeChat bindings | unnamed default profile |
 | `BRIDGE_PLUGIN_DIR` | Folder the plugins are loaded from | `dist/server/plugins` |
 | `BRIDGE_MODEL_CATALOG` | JSON file of model IDs for AIs that cannot list their own | none |
@@ -187,7 +197,7 @@ All optional. Frontdesk finds standard install locations by itself.
 
 ## Security and privacy
 
-- The server listens on your own machine only and has no login, so do not expose it to the internet
+- The server listens on your own machine only and has no login, so do not expose it to the internet. If you set `HOST` to a non-loopback address, set `BRIDGE_TOKEN` or the send, stop and file-preview APIs are unauthenticated on the local network (startup prints a warning).
 - Chats stay on your computer. There is no telemetry and no server of ours
 - Voice input and quota use Claude Code's own sign-in, read on the server only
 - On macOS, the Accessibility permission goes to the terminal that runs Frontdesk (Windows uses UI Automation with no system-wide Accessibility grant)

@@ -11,12 +11,12 @@ interface Observer { refs: number; pending: boolean; stopped: boolean; digest: s
 // Native clients own storage. This adapter samples their read-only history when no
 // console run is active; everything above this boundary consumes events only.
 class SessionObserver {
-  host: PluginHost; hub: EventHub; runs: RunService; intervalMs: number; observers: Map<string, Observer>;
+  host: PluginHost; hub: EventHub; runs: RunService; intervalMs: number; fallbackMs: number; observers: Map<string, Observer>;
   private read: (engine: string, id: string) => History | Promise<History>;
-  constructor(host: PluginHost, hub: EventHub, runs: RunService, { intervalMs = 3000, read = (engine, id) => host.get(engine).read(id) }: {
-    intervalMs?: number; read?: (engine: string, id: string) => History | Promise<History>;
+  constructor(host: PluginHost, hub: EventHub, runs: RunService, { intervalMs = 3000, fallbackMs = 30_000, read = (engine, id) => host.get(engine).read(id) }: {
+    intervalMs?: number; fallbackMs?: number; read?: (engine: string, id: string) => History | Promise<History>;
   } = {}) {
-    this.host = host; this.hub = hub; this.runs = runs; this.intervalMs = intervalMs; this.observers = new Map();
+    this.host = host; this.hub = hub; this.runs = runs; this.intervalMs = intervalMs; this.fallbackMs = fallbackMs; this.observers = new Map();
     this.read = read;
   }
   acquire(engine: string, id: string): () => void {
@@ -60,7 +60,9 @@ class SessionObserver {
         refresh = setTimeout(() => { refresh = undefined; read(); }, 250);
         refresh.unref?.();
       });
-      const timer = setInterval(read, this.intervalMs); timer.unref?.();
+      // When the engine already watches the session, a tight poll is only a safety net.
+      const timer = setInterval(read, target.watchSession ? this.fallbackMs : this.intervalMs); timer.unref?.();
+
       entry.stop = () => { entry.stopped = true; clearInterval(timer); clearTimeout(refresh); releaseNative?.(); };
       read();
     }

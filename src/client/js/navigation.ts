@@ -28,12 +28,43 @@ function read<T>(storage: StoreLike | null | undefined, key: string, fallback: T
 export interface DraftAttachment { filename: string; originalname?: string; mimetype?: string; size?: number; url?: string; reference?: { agent: string; title: string; turns: number; tokens: number } }
 export interface Draft { text: string; attachments: DraftAttachment[]; model?: string; effort?: string; picks?: { model?: string; effort?: string }; selectionStart?: number | null; selectionEnd?: number | null }
 
+/** An upload the composer can send again after a reload: a server `/uploads/` file, or another chat referred from "+". */
+export function reusableAttachment(item: DraftAttachment): DraftAttachment | null {
+  if (item.reference) {
+    const filename = String(item.filename || '');
+    return { ...item, filename };
+  }
+  const filename = String(item.filename || '');
+  const url = String(item.url || '');
+  if (!/^[\w.-]+$/.test(filename)) return null;
+  if (url && !/^\/uploads\/[\w.-]+$/.test(url)) return null;
+  const kept: DraftAttachment = { filename, url: url || `/uploads/${filename}` };
+  if (item.originalname) kept.originalname = item.originalname;
+  if (item.mimetype) kept.mimetype = item.mimetype;
+  if (item.size != null) kept.size = item.size;
+  return kept;
+}
+function reusableDraft(value: Draft): Draft {
+  return { ...value, attachments: (value.attachments || []).flatMap(item => { const kept = reusableAttachment(item); return kept ? [kept] : []; }) };
+}
 export class DraftBook {
   storage: StoreLike | null | undefined; key = 'desktop-bridge:drafts:v1'; entries: Map<string, Draft>;
-  constructor(storage?: StoreLike | null) { this.storage = storage; this.entries = new Map(Object.entries(read<Record<string, Draft>>(storage, this.key, {}))); }
+  constructor(storage?: StoreLike | null) { this.storage = storage; this.entries = new Map(); this.reload(); }
   get(key: string): Draft { return structuredClone(this.entries.get(key) || { text: '', attachments: [], model: '', effort: '' }); }
-  set(key: string, value: Draft): void { this.entries.set(key, structuredClone(value)); this.persist(); }
+  set(key: string, value: Draft): void { this.entries.set(key, reusableDraft(structuredClone(value))); this.persist(); }
   persist(): void { try { this.storage?.setItem(this.key, JSON.stringify(Object.fromEntries(this.entries))); } catch { /* In-memory drafts still survive switching if browser storage is full. */ } }
+  reload(): void {
+    const loaded = read<Record<string, Draft>>(this.storage, this.key, {});
+    this.entries = new Map(Object.entries(loaded).map(([key, value]) => [key, reusableDraft({ text: value?.text || '', attachments: value?.attachments || [], model: value?.model || '', effort: value?.effort || '', picks: value?.picks, selectionStart: value?.selectionStart, selectionEnd: value?.selectionEnd })]));
+  }
+  /** Another tab wrote this book: take its entries, and say whether the open chat's draft changed. */
+  syncFromStorage(currentKey?: string): { changed: boolean; currentChanged: boolean } {
+    const before = currentKey ? JSON.stringify(this.entries.get(currentKey) || null) : '';
+    const snapshot = JSON.stringify(Object.fromEntries(this.entries));
+    this.reload();
+    const changed = JSON.stringify(Object.fromEntries(this.entries)) !== snapshot;
+    return { changed, currentChanged: !!currentKey && JSON.stringify(this.entries.get(currentKey) || null) !== before };
+  }
   append(key: string, files: DraftAttachment[]): void { const draft = this.get(key); draft.attachments = [...(draft.attachments || []), ...files]; this.set(key, draft); }
   clearSent(key: string, text: string, attachments: DraftAttachment[]): Draft {
     const draft = this.get(key), sent = new Set(attachments.map(item => item.filename));
@@ -41,6 +72,32 @@ export class DraftBook {
     draft.attachments = (draft.attachments || []).filter(item => !sent.has(item.filename));
     this.set(key, draft); return draft;
   }
+}
+/** Title, folder, and project or group names the sidebar search looks at (not message text). */
+export function sessionSearchHaystack(item: { title?: string; cwd?: string; metadata?: Pick<SessionMetadata, 'frontdeskRole' | 'group'> } | null | undefined, displayTitle = ''): string {
+  const role = item?.metadata?.frontdeskRole;
+  const room = role && 'group' in role ? role.group : '';
+  const group = item?.metadata?.group;
+  return `${displayTitle} ${item?.title || ''} ${item?.cwd || ''} ${group?.name || ''} ${group?.cwd || ''} ${room || ''}`;
+}
+export function matchesSessionQuery(haystack: string, query: string): boolean {
+  const needle = query.trim().toLocaleLowerCase();
+  return !needle || haystack.toLocaleLowerCase().includes(needle);
+}
+/** The browser tab title: unread and in-progress marks, then the open chat or the product name. */
+export function tabTitle(product: string, opts: { current?: string; unread?: number; running?: number; waiting?: number }): string {
+  const marks = [
+    opts.waiting ? '!' : '',
+    opts.running ? '●' : '',
+    opts.unread ? `(${opts.unread})` : '',
+  ].filter(Boolean);
+  const main = (opts.current || '').trim() || product;
+  return marks.length ? `${marks.join(' ')} ${main}` : main;
+}
+/** A desktop notification only when this tab is hidden, and never for the chat already open in it. */
+export function shouldNotify(opts: { hidden: boolean; engine: string; sessionId: string; currentEngine?: string; currentSession?: string | null }): boolean {
+  if (!opts.hidden) return false;
+  return !(opts.engine === opts.currentEngine && opts.sessionId === opts.currentSession);
 }
 /** What decides whether a chat has news: its activity entry (or the same fields from elsewhere). */
 export type ActivityLike = Pick<ActivityEntry, 'engine' | 'sessionId'> & Partial<Pick<ActivityEntry, 'completedAt' | 'lastMessageAt' | 'running'>>;

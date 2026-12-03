@@ -290,7 +290,7 @@ const EN: Record<string, string> = {
   '都选好了，在下面输入第一条消息。': 'All set. Type your first message below.', '开': 'On', '关': 'Off', '桌面版没有列出可选项': 'The desktop app lists no options here',
   '第 {n} 步': 'Step {n}', '现在是 {value}': 'Now: {value}', '正在桌面版里选…': 'Picking it in the desktop app…',
   '先一项项选好桌面版新建页要的设置，再发出第一条消息，聊天就在桌面版里建好了。': 'Pick what the desktop app asks for, one at a time, then send your first message. The chat is created in the desktop app.',
-  '新建聊天': 'New chat', '搜索聊天': 'Search chats', '聊天': 'Chats', '最近': 'Recents', '项目': 'Projects', '会话': 'Chats', '会话导航': 'Chats', '聊天列表': 'Chat list',
+  '新建聊天': 'New chat', '搜索聊天': 'Search chats', '当前 Agent': 'This agent', '全部 Agent': 'Every agent', '搜索当前 Agent 的聊天': "Search this agent's chats", '聊天': 'Chats', '最近': 'Recents', '项目': 'Projects', '会话': 'Chats', '会话导航': 'Chats', '聊天列表': 'Chat list',
   '待你处理': 'Needs your input', '等待回答': 'Question', '等待审批': 'Approval', '暂无待处理会话': 'No chats need your input',
   '{n} 个会话待你处理': '{n} chats need your input', '已发给 {target}': 'Delivered to {target}', '等待发给 {target}': 'Queued for {target}',
   '等待 {target} 确认收件': 'Awaiting confirmation from {target}', '打开目标会话': 'Open target chat', '派发记录': 'Dispatch history',
@@ -312,7 +312,13 @@ const EN: Record<string, string> = {
   '了解详情': 'Learn more', '知道了': 'Got it',
   // settings
   '语言': 'Language', '主题': 'Theme', '跟随系统': 'System', '浅色': 'Light', '深色': 'Dark', 'AI 对话框位置': 'Speech bubbles', '头像下方': 'Below', '头像右侧': 'Beside',
-  'Agent 栏': 'Agent rail', '紧凑': 'Compact', '展开': 'Wide', '展开 Agent 栏': 'Widen the agent rail', '收起 Agent 栏': 'Narrow the agent rail', '在 {name} 打开': 'Open in {name}', '聊天数': 'Chats', '窗口宽度超过 1100 像素时才会展开': 'The rail widens once the window is wider than 1100 px.',
+  'Agent 栏': 'Agent rail', '紧凑': 'Compact', '展开': 'Wide', '展开 Agent 栏': 'Widen the agent rail', '收起 Agent 栏': 'Narrow the agent rail', '重命名聊天': 'Rename chat', '请输入新的聊天标题': 'Enter a new title', '这个引擎不能在工作台改名': "This AI can't be renamed from the workbench", '没能给这个聊天改名': "Couldn't rename this chat", 'ChatGPT 对话不能在工作台改名': "ChatGPT chats can't be renamed from the workbench",
+  '停止这一轮': 'Stop this turn', '只停止这一轮，不会取消已派发的其他工作': 'This stops only that turn. Other already-dispatched work keeps running.',
+  '停止这一轮？只停止这个成员正在执行的这一轮，其他已派发的工作会继续。': 'Stop this turn? Only this member’s in-flight turn stops. Other already-dispatched work keeps running.',
+  '找不到这一轮投递': 'That turn was not found', '这一轮还没有在桌面执行，或已经结束': 'That turn is not running on the desktop, or it has already ended',
+  '已请求停止这一轮，只停止这个成员正在执行的这一轮，其他已派发的工作会继续': 'Asked to stop this turn only. Other already-dispatched work keeps running.',
+  '回合已结束': 'Turn finished', '回合失败': 'Turn failed',
+  '在 {name} 打开': 'Open in {name}', '聊天数': 'Chats', '窗口宽度超过 1100 像素时才会展开': 'The rail widens once the window is wider than 1100 px.',
   '回复旁的头像': 'Avatars in chat', '显示': 'On', '不显示': 'Off', '头像': 'Your avatar', '换一个': 'Shuffle',
   // header and chat details
   '打开侧边栏': 'Open preview panel', '关闭侧边栏': 'Close preview panel', '侧边栏（⌘ \\\\）': 'Preview panel (⌘ \\)', '查看会话信息': 'Chat details', '在桌面端打开这个会话': 'Open this chat in the desktop app', '会话信息': 'Chat details', '关闭提示': 'Dismiss', '关闭': 'Close',
@@ -355,7 +361,9 @@ const EN: Record<string, string> = {
   '正在新建聊天…': 'Creating chat…', '正在发送…': 'Sending…', '等待操作批准': 'Waiting for your approval', '正在确认引擎状态': 'Reconnecting…', '正在执行': 'Running',
   '等待你的回答': 'Waiting for your answer', '等待确认计划': 'Waiting for a plan decision',
   '输入你的回答': 'Enter your answer', '提交回答': 'Submit answers', '请填写至少一项回答': 'Provide at least one answer', '跳过': 'Skip',
-  ' · 请在桌面端停止任务': ' · stop it from the desktop app', '工作目录 ·': 'Working in', '任务由 {name} 执行': 'Runs in {name}', '桌面引擎': 'the desktop app',
+  ' · 请在桌面端停止任务': ' · stop it from the desktop app', '请在桌面端停止任务': 'stop it from the desktop app',
+  '请在 Codex 桌面版里停止这一轮，工作台不能停止 ChatGPT 模式': 'Stop this turn in the Codex desktop app. The workbench cannot stop ChatGPT mode.',
+  '请在桌面版里停止这一轮，工作台不能停止这个模式': 'Stop this turn in the desktop app. The workbench cannot stop this mode.', '工作目录 ·': 'Working in', '任务由 {name} 执行': 'Runs in {name}', '桌面引擎': 'the desktop app',
   '正在停止…': 'Stopping…',
   '发送失败：': "Couldn't send: ", '请先输入第一条消息': 'Type a message first', '聊天已建好，但第一条消息没发出去：': "Chat created, but your message didn't go through: ", '新建聊天失败：': "Couldn't create the chat: ",
   // new chat: project picker
@@ -392,6 +400,8 @@ const EN: Record<string, string> = {
   '界面还没检查过（用过这个引擎后会自动检查）': "The controls have not been checked yet (they are checked once you use this engine)",
   '窗口位置没还原': 'the window is not back where it was', '层叠顺序没还原': 'the window is not back in its place in the stack',
   '前台没还原': 'the front did not come back', '前台被占得太久': 'the front was held too long',
+  '排队已满（{n}/{cap}），不能再排队': 'Queue is full ({n}/{cap}). Nothing more can be queued.',
+  '队列未保存，关闭或刷新会丢失未发出的排队消息': 'The send queue is only in memory. Closing or refreshing will drop unsent items.',
 };
 
 // What the server and the engines' adapters report (errors, status notes, approval prompts).
@@ -507,9 +517,12 @@ const REPORTS: Record<string, string> = {
   // sending and turns
   '当前会话已有任务正在执行': 'This chat already has a turn running', '正在重新确认引擎状态，任务没有被判定失败': 'Reconnecting. The turn has not failed.',
   '这个引擎不支持在运行中插话，可以排队到这一轮结束后发送': "This AI can't take messages mid-turn. Queue it for after this turn instead.", '这条排队消息已经发出或不存在': 'That queued message was already sent or removed',
-  '排队的消息太多了': 'Too many messages in the queue', '没有正在执行的任务': 'Nothing is running', '请在原桌面端停止此任务': 'Stop this one from the desktop app', '审批不存在或已失效': 'That approval request has expired', '找不到这个会话': 'Chat not found', '这一轮已经结束，消息已排队': 'That turn has ended, so your message is queued',
+  '排队的消息太多了': 'Too many messages in the queue',
+  '排队已满（{n}/{cap}），不能再排队': 'Queue is full ({n}/{cap}). Nothing more can be queued.',
+  '还能再排 {n} 条': '{n} more can be queued',
+  '队列未保存，关闭或刷新会丢失未发出的排队消息': 'The send queue is only in memory. Closing or refreshing will drop unsent items.', '没有正在执行的任务': 'Nothing is running', '请在原桌面端停止此任务': 'Stop this one from the desktop app', '审批不存在或已失效': 'That approval request has expired', '找不到这个会话': 'Chat not found', '这一轮已经结束，消息已排队': 'That turn has ended, so your message is queued',
   '审批已失效': 'That approval request has expired', '请选择文件': 'Choose a file', '附件不存在，请重新上传': 'That attachment is gone. Upload it again.', '请输入首条消息': 'Type a message first',
-  '引擎未返回会话 ID': "The AI didn't return a session", '请输入消息或添加附件': 'Type a message or attach a file', '这个引擎没有立即发送': "This AI doesn't support Send now", '读取文件失败': "Couldn't open this file", '服务异常': 'Something went wrong',
+  '引擎未返回会话 ID': "The AI didn't return a session", '请输入消息或添加附件': 'Type a message or attach a file', '这个引擎没有立即发送': "This AI doesn't support Send now", '读取文件失败': "Couldn't open this file", '服务异常': 'Something went wrong', '需要访问令牌（BRIDGE_TOKEN）': 'An access token is required (BRIDGE_TOKEN)',
   '正在处理任务': 'Working…', '需要批准操作': 'Needs your approval', '已完成。': 'Done.', '执行失败': 'Failed', '引擎正在重试': 'Retrying…', '批准操作': 'Approve this action', '本轮总结': 'Wrap-up', '更新任务清单': 'Updated the plan',
   '引擎报告了错误，正在确认任务状态': 'The AI reported an error. Checking on the turn…', '引擎尚未确认回合，请稍后重试或在桌面端停止': "The turn hasn't started yet. Try again in a moment, or stop it from the desktop app.",
   // Claude

@@ -4,7 +4,7 @@ import 'katex/dist/katex.min.css';
 import './style.css';
 import './kit/kit.css';
 import { t, say, locale, language, translateDocument } from './js/i18n.js';
-import { DraftBook, ReadMarkers, activityTime, readTime, visibleReplyTime, viewKey, isViewOf, preferredSession, quotaLabel, coordinatorTargets, deliveryReceipts, sessionDisplayTitle } from './js/navigation.js';
+import { DraftBook, ReadMarkers, activityTime, readTime, visibleReplyTime, viewKey, isViewOf, preferredSession, quotaLabel, coordinatorTargets, deliveryReceipts, sessionDisplayTitle, tabTitle, shouldNotify, matchesSessionQuery, sessionSearchHaystack } from './js/navigation.js';
 import { createStore } from './js/store.js';
 import { request, answer, connect, sessionUrl, type RequestOptions } from './js/api.js';
 import { nativeDictation, browserDictation, VoiceUnavailable } from './js/dictation.js';
@@ -61,6 +61,7 @@ const ELEMENTS = {
   'close-usage': HTMLButtonElement,
   'composer': HTMLFormElement,
   'composer-context': HTMLSpanElement,
+  'composer-hint': HTMLParagraphElement,
   'conversation': HTMLElement,
   'copy-onboard': HTMLButtonElement,
   'copy-skill-path': HTMLButtonElement,
@@ -99,6 +100,8 @@ const ELEMENTS = {
   'reference-error': HTMLParagraphElement,
   'reference-list': HTMLDivElement,
   'reference-search': HTMLInputElement,
+  'rename-session': HTMLButtonElement,
+  'search-scope': HTMLButtonElement,
   'refresh': HTMLButtonElement,
   'run-state': HTMLDivElement,
   'send': HTMLButtonElement,
@@ -148,7 +151,17 @@ function $<K extends ElementId>(id: K): InstanceType<Elements[K]>;
 function $(id: ElementId): HTMLElement { return byId(id, ELEMENTS[id]); }
 // Reading either storage can throw (a sandboxed page, storage turned off): then there is none.
 const storageFor = (name: 'localStorage' | 'sessionStorage'): Storage | null => { try { return name === 'localStorage' ? window.localStorage : window.sessionStorage; } catch { return null; } };
-const drafts = new DraftBook(storageFor('sessionStorage'));
+const drafts = new DraftBook((() => {
+  const local = storageFor('localStorage'), session = storageFor('sessionStorage'), key = 'desktop-bridge:drafts:v1';
+  try {
+    if (local && session) {
+      const fromSession = session.getItem(key);
+      if (fromSession && !local.getItem(key)) local.setItem(key, fromSession);
+      if (fromSession) session.removeItem(key);
+    }
+  } catch {}
+  return local;
+})());
 const markers = new ReadMarkers(storageFor('localStorage'));
 const savedRead = new Map<string, number>();
 /**
@@ -170,14 +183,14 @@ interface AppState {
   sessions: Record<string, PageSession[]>; projects: Record<string, Project[]>; models: Record<string, Model[]>; statuses: Record<string, EngineStatus>;
   engine: string; session: PageSession | null; store: ConversationStore; stream: EventSource | null; view: number;
   loading: boolean; submitting: boolean; creating: boolean; uploading: number; attachments: DraftAttachment[];
-  follow: boolean; dirty: boolean; ready: boolean; defaultCwd: string; refreshErrors: Record<string, string>;
+  follow: boolean; dirty: boolean; ready: boolean; defaultCwd: string; refreshErrors: Record<string, string>; queueDurable: boolean; queueCap: number;
   /** Set once the manifest is read (undefined before, as it always was). */
   fileManager?: string;
 }
 const views = new Map<string, CachedView>(), sending = new Set<string>(), stopping = new Set<string>(), uploads = new Map<string, number>();
 // What this page saved: engine → the chat last open there.
 const readLastSessions = (): Record<string, string> => { try { return JSON.parse(storageFor('sessionStorage')?.getItem('desktop-bridge:last-sessions') || '{}'); } catch { return {}; } };
-const state: AppState = { projectDir: '', notices: [], httpsPort: null, voice: { preferred: '', sources: [] }, dictation: null, activity: [], usage: {}, usageLoaded: false, overview: null, lastSessions: readLastSessions(), controller: null, motion: null, refreshing: false, engines: [], agents: [], sessions: {}, projects: {}, models: {}, statuses: {}, engine: '', session: null, store: createStore(), stream: null, view: 0, loading: false, submitting: false, creating: false, uploading: 0, attachments: [], follow: true, dirty: false, ready: false, defaultCwd: '', refreshErrors: {} };
+const state: AppState = { projectDir: '', notices: [], httpsPort: null, voice: { preferred: '', sources: [] }, dictation: null, activity: [], usage: {}, usageLoaded: false, overview: null, lastSessions: readLastSessions(), controller: null, motion: null, refreshing: false, engines: [], agents: [], sessions: {}, projects: {}, models: {}, statuses: {}, engine: '', session: null, store: createStore(), stream: null, view: 0, loading: false, submitting: false, creating: false, uploading: 0, attachments: [], follow: true, dirty: false, ready: false, defaultCwd: '', refreshErrors: {}, queueDurable: false, queueCap: 20 };
 const engine = (id?: string | null): EngineManifest | undefined => state.engines.find(item => item.id === (id || state.engine));
 const openWeixin = weixinDialog($('weixin-dialog'), id => engine(id)?.label || id || t('总控'));
 let coordinatorMode = false, coordinatorView: CoordinatorView | null = null, coordinatorLoad = 0;
@@ -467,11 +480,24 @@ document.addEventListener('pointermove', event => {
 // draw its own with a `session-list:<id>` renderer; `renderDefault()` gives it the shared one.
 let listMarkup: string | null = null;
 let listScope = '';
+let searchScope: 'agent' | 'all' = (() => { try { return storageFor('localStorage')?.getItem('desktop-bridge:search-scope') === 'all' ? 'all' : 'agent'; } catch { return 'agent'; } })();
+function paintSearchScope(): void {
+  const all = searchScope === 'all';
+  $('search-scope').textContent = t(all ? '全部 Agent' : '当前 Agent');
+  $('search-scope').setAttribute('aria-pressed', String(all));
+  $('search-scope').title = t(all ? '搜索所有 Agent 的聊天' : '搜索当前 Agent 的聊天');
+}
+function setSearchScope(scope: 'agent' | 'all'): void {
+  searchScope = scope;
+  try { storageFor('localStorage')?.setItem('desktop-bridge:search-scope', scope); } catch {}
+  paintSearchScope(); renderSessionList();
+}
 function renderSessionList() {
-  const query = $('session-search').value.trim().toLocaleLowerCase();
+  const query = $('session-search').value.trim();
+  const needle = query.toLocaleLowerCase();
   const spaces = spacesOf(engine()), shown = spaceId(), mode = space();
   const view = sidePrefs.view(state.engine);
-  const scope = JSON.stringify([state.engine, shown, view, query]);
+  const scope = JSON.stringify([state.engine, shown, view, needle, searchScope]);
   if (scope !== listScope) { $('session-list').scrollTop = 0; listScope = scope; }
   $('sidebar-view-label').textContent = t(sidebarViews[view]);
   $('sidebar-view').setAttribute('aria-label', t('列表显示 · {view}', { view: t(sidebarViews[view]) }));
@@ -487,8 +513,27 @@ function renderSessionList() {
     const title = sessionDisplayTitle(item, '');
     const role = item.metadata?.frontdeskRole;
     const room = role && 'group' in role ? role.group : '';
-    return `${title} ${item.cwd || ''} ${item.metadata?.group?.name || ''} ${room}`.toLocaleLowerCase().includes(query);
+    return matchesSessionQuery(sessionSearchHaystack(item, title), needle);
   });
+  if (needle && searchScope === 'all') {
+    const hits: Array<{ engineId: string; item: PageSession }> = [];
+    for (const provider of state.engines) {
+      for (const item of state.sessions[provider.id] || []) {
+        const title = sessionDisplayTitle(item, '');
+        if (matchesSessionQuery(`${sessionSearchHaystack(item, title)} ${provider.label}`, needle)) hits.push({ engineId: provider.id, item });
+      }
+    }
+    $('session-count').textContent = String(hits.length);
+    const rows = hits.map(({ engineId, item }) => {
+      const provider = engine(engineId);
+      const title = escape(sessionDisplayTitle(item, item.id));
+      return `<button type="button" class="session-row side-row${state.engine === engineId && state.session?.id === item.id ? ' is-current' : ''}" data-session="${escape(item.id)}" data-engine="${escape(engineId)}" title="${title}"><span class="session-name">${title}</span><span class="side-project-tag">${escape(provider?.label || engineId)}</span></button>`;
+    }).join('');
+    const markup = rows || `<p class="quiet-state">${escape(t('没有找到匹配的聊天'))}</p>`;
+    if (markup === listMarkup) return;
+    listMarkup = markup; $('session-list').innerHTML = markup; hydrateIcons($('session-list'));
+    return;
+  }
   const error = state.refreshErrors[state.engine] || (mode?.unavailable && !sessions.length ? mode.unavailable : ''), projects = inSpace(state.projects[state.engine] || [], spaces, shown);
   // A chat has news when it finished or said something since it was last opened here, or when the
   // desktop marks it for a look (metadata.attention) and it has not been opened here since.
@@ -575,7 +620,7 @@ function connectOverview() {
   state.overview = null;
   if (coordinatorMode) return;
   const source = new EventSource('/api/activity/events'); state.overview = source;
-  source.addEventListener('activity', event => { const snapshot = JSON.parse(event.data); state.activity = snapshot.sessions || []; state.notices = snapshot.notices || []; renderDock(); renderSessionList(); });
+  source.addEventListener('activity', event => { const snapshot = JSON.parse(event.data); const sessions = snapshot.sessions || []; noticeActivity(sessions); state.activity = sessions; state.notices = snapshot.notices || []; renderDock(); renderSessionList(); paintTabTitle(); });
   // An agent was switched on or off (here or on another page): the rail and the lists follow.
   source.addEventListener('engines', () => { void syncEngines(); });
 }
@@ -598,7 +643,9 @@ function renderHeader() {
   $('show-desktop-label').textContent = t('在 {name} 打开', { name: engine()?.label || t('桌面版') });
   $('prompt').placeholder = blockedReason() && state.session ? t('此会话当前只读') : `${t('发消息给')} ${engine()?.label || 'AI'}…`;
   $('show-desktop').hidden = !state.session || !capsOf().showInDesktop;
+  $('rename-session').hidden = !state.session || !capsOf().rename;
   $('session-sync').innerHTML = state.refreshing ? ("<span class=\"activity-spinner\" aria-hidden=\"true\"></span><span>" + t('同步中') + "</span>") : '';
+  paintTabTitle();
 }
 function renderModels() {
   const current = $('model').value;
@@ -647,8 +694,9 @@ function renderControls() {
   const typed = !!($('prompt').value.trim() || state.attachments.length);
   $('send').hidden = !!canStop && !typed;
   $('stop').hidden = !canStop;
+  const queueFull = (state.store.queue || []).length >= (state.queueCap || 20);
   $('queue').hidden = !active || !typed;
-  $('queue').disabled = state.submitting || stopRequested || state.uploading > 0;
+  $('queue').disabled = state.submitting || stopRequested || state.uploading > 0 || queueFull;
   const sendLabel = !active ? t('发送消息') : capsOf().steer ? t('插入正在执行的这一轮（Enter）') : t('排队，这一轮结束后发送（Enter）');
   if ($('send').title !== sendLabel) { $('send').title = sendLabel; $('send').setAttribute('aria-label', sendLabel); }
   $('stop').disabled = stopRequested;
@@ -681,7 +729,11 @@ function renderControls() {
   if (capsOf().reasoning === false ? !$('effort').hidden : $('effort').hidden && $('effort').dataset.mode === 'off') renderEffort();
   if ((capsOf().permissions === false) !== ($('permission').dataset.mode === 'off')) renderPermissions();
   const waiting = pending?.kind === 'input' ? t('等待你的回答') : pending?.kind === 'plan' ? t('等待确认计划') : pending ? t('等待操作批准') : '';
-  setHTML($('run-state'), state.dictation ? `<span class="recording-dot" aria-hidden="true"></span>${state.dictation.stopping ? t('正在整理识别结果…') : `${t('正在听写 ·')} ${escape(source)} ${t('· 再点话筒结束，Esc 取消')}`}` : stopRequested ? t('正在停止…') : state.uploading ? t('正在上传附件…') : state.creating ? t('正在新建聊天…') : state.submitting ? t('正在发送…') : waiting || ((active || desktopActive) ? `<span class="activity-spinner" aria-hidden="true"></span>${active?.status === 'reconnecting' ? t('正在确认引擎状态') : t('正在执行')}${!canStop ? t(' · 请在桌面端停止任务') : ''}` : ''));
+  const chatgptMode = space()?.id === 'chatgpt' && caps.interrupt === false;
+  $('composer-hint').hidden = !chatgptMode;
+  $('composer-hint').textContent = chatgptMode ? t('请在 Codex 桌面版里停止这一轮，工作台不能停止 ChatGPT 模式') : '';
+  const stopHint = !canStop && (active || desktopActive) ? ` · ${chatgptMode ? t('请在 Codex 桌面版里停止这一轮，工作台不能停止 ChatGPT 模式') : t('请在桌面端停止任务')}` : '';
+  setHTML($('run-state'), state.dictation ? `<span class="recording-dot" aria-hidden="true"></span>${state.dictation.stopping ? t('正在整理识别结果…') : `${t('正在听写 ·')} ${escape(source)} ${t('· 再点话筒结束，Esc 取消')}`}` : stopRequested ? t('正在停止…') : state.uploading ? t('正在上传附件…') : state.creating ? t('正在新建聊天…') : state.submitting ? t('正在发送…') : waiting || ((active || desktopActive) ? `<span class="activity-spinner" aria-hidden="true"></span>${active?.status === 'reconnecting' ? t('正在确认引擎状态') : t('正在执行')}${stopHint}` : ''));
   renderQueue();
   const directory = state.session?.cwd || (coordinatorMode ? coordinatorView?.cwd : '');
   $('composer-context').textContent = directory ? `${t('工作目录 ·')} ${folderName(directory)}` : t('任务由 {name} 执行', { name: engine()?.label || t('桌面引擎') });
@@ -867,12 +919,16 @@ const childrenOf = (element: HTMLElement) => [...element.children].filter(node =
 const fileSize = (bytes: number | undefined) => !bytes ? '' : bytes < 1024 ? `${bytes} B` : bytes < 1048576 ? `${Math.round(bytes / 1024)} KB` : `${(bytes / 1048576).toFixed(1)} MB`;
 function renderQueue() {
   const items = state.store.queue || [], held = state.session?.metadata?.desktopQueue || [];
-  $('queue-list').hidden = !items.length && !held.length;
+  const cap = state.queueCap || 20;
+  const warn = items.length >= cap ? t('排队已满（{n}/{cap}），不能再排队', { n: items.length, cap })
+    : !state.queueDurable && items.length ? t('队列未保存，关闭或刷新会丢失未发出的排队消息') : '';
+  $('queue-list').hidden = !items.length && !held.length && !warn;
   // Messages the desktop app is holding for the running turn (sent there, or steered from here).
   const desktop = held.map(item => `<div class="queue-item is-desktop"><span class="queue-label">${escape(engine()?.defaultLabel || engine()?.label || t('桌面版'))} ${t('排队中')}</span><span class="queue-text" title="${escape(item.prompt)}">${escape(item.prompt)}</span><button type="button" class="queue-now" data-send-now aria-label="${t('立即发送这条消息')}">${t('立即发送')}</button></div>`).join('');
   // Each waiting message can still join the running turn, go back to the composer, or be dropped.
   const canSteer = !!capsOf().steer && !!state.store.active;
-  const html = desktop + items.map(item => `<div class="queue-item"><span class="queue-label">${t('排队中')}</span><span class="queue-text" title="${escape(item.prompt)}">${escape(item.prompt.replace(/\s+/g, ' '))}${item.attachments ? ` · ${t('{n} 个附件', { n: item.attachments })}` : ''}</span>${canSteer ? `<button type="button" class="queue-now" data-queue-steer="${escape(item.id)}" title="${t('插入正在执行的这一轮')}">${t('插入')}</button>` : ''}<button type="button" class="icon-button" data-queue-edit="${escape(item.id)}" aria-label="${t('编辑这条排队消息')}" title="${t('编辑：放回输入框')}">${icon('pencil')}</button><button type="button" class="icon-button" data-dequeue="${escape(item.id)}" aria-label="${t('取消这条排队消息')}" title="${t('取消')}">${icon('x')}</button></div>`).join('');
+  const banner = warn ? `<p class="queue-cap">${escape(warn)}</p>` : '';
+  const html = banner + desktop + items.map(item => `<div class="queue-item"><span class="queue-label">${t('排队中')}</span><span class="queue-text" title="${escape(item.prompt)}">${escape(item.prompt.replace(/\s+/g, ' '))}${item.attachments ? ` · ${t('{n} 个附件', { n: item.attachments })}` : ''}</span>${canSteer ? `<button type="button" class="queue-now" data-queue-steer="${escape(item.id)}" title="${t('插入正在执行的这一轮')}">${t('插入')}</button>` : ''}<button type="button" class="icon-button" data-queue-edit="${escape(item.id)}" aria-label="${t('编辑这条排队消息')}" title="${t('编辑：放回输入框')}">${icon('pencil')}</button><button type="button" class="icon-button" data-dequeue="${escape(item.id)}" aria-label="${t('取消这条排队消息')}" title="${t('取消')}">${icon('x')}</button></div>`).join('');
   if ($('queue-list').dataset.html !== html) { setHTML($('queue-list'), html); hydrateIcons($('queue-list')); }
 }
 function renderAttachments() {
@@ -908,6 +964,50 @@ function refreshSoon(): void {
   listsReading = true;
   refresh().catch(() => {}).finally(() => { listsReading = false; listsReadAt = Date.now(); });
 }
+// While this tab is visible, refresh the sidebar list so chats created or renamed in a desktop
+// app show up without a navigation click. The 4s throttle on refreshSoon still applies.
+let listSyncTimer = 0;
+function syncListWhileVisible(): void {
+  if (listSyncTimer) clearInterval(listSyncTimer);
+  listSyncTimer = 0;
+  if (document.hidden || !state.ready) return;
+  listSyncTimer = window.setInterval(refreshSoon, 15000);
+}
+const PRODUCT_TITLE = 'Agent Frontdesk';
+let activitySeen = new Map<string, { running: boolean; waiting?: string }>();
+let askedNotify = false;
+function askNotifyPermission(): void {
+  if (askedNotify || typeof Notification === 'undefined' || Notification.permission !== 'default') return;
+  askedNotify = true;
+  void Notification.requestPermission();
+}
+function paintTabTitle(): void {
+  const unread = state.activity.filter(item => markers.unread(item)).length;
+  const running = state.activity.filter(item => item.running).length;
+  const waiting = state.activity.filter(item => item.waitingFor).length;
+  const current = coordinatorMode ? t('总控') : sessionDisplayTitle(state.session, '');
+  document.title = tabTitle(PRODUCT_TITLE, { current, unread, running, waiting });
+}
+function notifyDesktop(entry: { engine: string; sessionId: string; title?: string }, kind: 'ended' | 'failed' | 'waiting'): void {
+  if (typeof Notification === 'undefined') return;
+  if (Notification.permission === 'default') askNotifyPermission();
+  if (Notification.permission !== 'granted') return;
+  if (!shouldNotify({ hidden: document.hidden, engine: entry.engine, sessionId: entry.sessionId, currentEngine: state.engine, currentSession: state.session?.id })) return;
+  const title = kind === 'failed' ? t('回合失败') : kind === 'waiting' ? t('需要你处理') : t('回合已结束');
+  const note = new Notification(title, { body: sessionDisplayTitle(entry, entry.title || ''), tag: viewKey(entry.engine, entry.sessionId) });
+  note.onclick = () => { window.focus(); void selectSession(entry.sessionId, { engineId: entry.engine }); note.close(); };
+}
+function noticeActivity(entries: Array<{ engine: string; sessionId: string; title?: string; running: boolean; waitingFor?: string; outcome?: string | null }>): void {
+  if (activitySeen.size) {
+    for (const item of entries) {
+      const prev = activitySeen.get(viewKey(item.engine, item.sessionId));
+      if (!prev) continue;
+      if (item.waitingFor && prev.waiting !== item.waitingFor) notifyDesktop(item, 'waiting');
+      else if (prev.running && !item.running) notifyDesktop(item, item.outcome === 'failed' ? 'failed' : 'ended');
+    }
+  }
+  activitySeen = new Map(entries.map(item => [viewKey(item.engine, item.sessionId), { running: item.running, waiting: item.waitingFor }]));
+}
 function closeStream() { state.stream?.close(); state.stream = null; }
 function subscribe(view: number): void {
   closeStream();
@@ -923,7 +1023,7 @@ function subscribe(view: number): void {
 }
 async function selectSession(id: string, { engineId = state.engine, route = true, force = false } = {}): Promise<void> {
   if (!engine(engineId)) return;
-  if (!force && state.engine === engineId && state.session?.id === id && !state.loading) { markCurrentRead(); renderDock(); renderSessionList(); return; }
+  if (!force && state.engine === engineId && state.session?.id === id && !state.loading) { markCurrentRead(); renderDock(); renderSessionList(); paintTabTitle(); return; }
   rememberView(); state.controller?.abort(); closeStream();
   const view = ++state.view, key = viewKey(engineId, id), cached = views.get(key);
   state.engine = engineId; state.loading = !cached; state.refreshing = !!cached;
@@ -1564,7 +1664,7 @@ $('session-list').addEventListener('click', event => {
   if (plus) newChat({ id: data(plus, 'projectNew'), name: plus.closest('.side-project')?.querySelector('.side-label')?.textContent || '', cwd: plus.dataset['cwd'] });
   else if (toggle) { sidePrefs.toggle(state.engine, data(toggle, 'projectToggle')); renderSessionList(); }
   else if (more) { const id = data(more, 'sideMore'); if (sidePrefs.more.has(id)) sidePrefs.more.delete(id); else sidePrefs.more.add(id); renderSessionList(); }
-  else if (button) selectSession(data(button, 'session'));
+  else if (button) selectSession(data(button, 'session'), { engineId: data(button, 'engine') || state.engine });
 });
 // Drag the sidebar's right edge to resize it (arrow keys on the focused handle; double-click resets).
 const applySidebarWidth = () => { if (sidePrefs.width) document.documentElement.style.setProperty('--sidebar-width', `${clampSidebarWidth(sidePrefs.width, innerWidth)}px`); else document.documentElement.style.removeProperty('--sidebar-width'); };
@@ -1608,6 +1708,37 @@ async function showInDesktop(button: HTMLButtonElement): Promise<void> {
   finally { button.disabled = false; }
 }
 $('show-desktop').addEventListener('click', () => showInDesktop($('show-desktop') as HTMLButtonElement));
+async function renameSession(): Promise<void> {
+  if (!state.session || !capsOf().rename) return;
+  const next = window.prompt(t('请输入新的聊天标题'), sessionDisplayTitle(state.session, ''))?.trim();
+  if (!next) return;
+  const view = state.view;
+  try {
+    const result = await request<{ title: string }>(`${endpoint()}/name`, { method: 'PUT', body: JSON.stringify({ title: next }) });
+    if (view !== state.view) return;
+    const title = result.title || next;
+    if (state.session) state.session = { ...state.session, title };
+    const list = state.sessions[state.engine] || [];
+    const current = list.find(item => item.id === state.session?.id);
+    if (current) current.title = title;
+    renderHeader(); renderSessionList();
+  } catch (err) { if (view === state.view) notify(messageOf(err)); }
+}
+$('rename-session').addEventListener('click', () => void renameSession());
+$('search-scope').addEventListener('click', () => setSearchScope(searchScope === 'all' ? 'agent' : 'all'));
+window.addEventListener('storage', event => {
+  if (event.key === drafts.key) {
+    const { currentChanged } = drafts.syncFromStorage(currentKey());
+    if (currentChanged) restoreDraft();
+  }
+});
+window.addEventListener('beforeunload', event => {
+  if (state.queueDurable) return;
+  if (!(state.store.queue || []).length) return;
+  event.preventDefault();
+  event.returnValue = t('队列未保存，关闭或刷新会丢失未发出的排队消息');
+});
+document.addEventListener('pointerdown', askNotifyPermission, { once: true });
 $('toggle-sidebar').addEventListener('click', () => sidebar(matchMedia('(max-width:767px)').matches ? !document.body.classList.contains('sidebar-open') : document.body.classList.contains('sidebar-hidden')));
 for (const id of ['close-sidebar', 'sidebar-scrim'] as const) $(id).addEventListener('click', () => sidebar(false));
 $('dismiss-notice').addEventListener('click', () => notify(''));
@@ -1935,7 +2066,7 @@ window.addEventListener('popstate', followRoute);
 window.addEventListener('pageshow', event => { if (event.persisted) { connectOverview(); if (state.session) selectSession(state.session.id, { force: true, route: false }); loadUsage(); } });
 window.addEventListener('pagehide', () => { saveDraft(); closeStream(); state.overview?.close(); });
 window.addEventListener('storage', event => { if (event.key === markers.key) { markers.reload(); renderDock(); renderSessionList(); } });
-document.addEventListener('visibilitychange', () => { if (!document.hidden) { markCurrentRead(); void loadReadMarkers(); renderDock(); renderSessionList(); loadUsage(); refreshSoon(); void loadVoice(); } });
+document.addEventListener('visibilitychange', () => { syncListWhileVisible(); if (!document.hidden) { markCurrentRead(); void loadReadMarkers(); renderDock(); renderSessionList(); loadUsage(); refreshSoon(); void loadVoice(); paintTabTitle(); } });
 matchMedia('(max-width:767px)').addEventListener('change', () => { document.body.classList.remove('sidebar-open', 'sidebar-hidden'); $('sidebar-scrim').hidden = true; $('workspace').inert = false; const bar = find(document, '.control-bar'); if (bar) bar.inert = false; $('sidebar').inert = matchMedia('(max-width:767px)').matches; });
 
 // The "+" after the dock: a prompt anyone can give their own desktop AI so it joins this
@@ -2144,6 +2275,8 @@ async function applyEngines(given?: EnginesResponse): Promise<void> {
   const before = state.engines.map(item => item.id), now = new Set(manifest.engines.map(item => item.id));
   const added = manifest.engines.filter(item => !before.includes(item.id)), removed = before.filter(id => !now.has(id)), first = !before.length;
   state.engines = manifest.engines; state.agents = manifest.agents || []; state.voice = manifest.dictation;
+  if (manifest.queueDurable !== undefined) state.queueDurable = !!manifest.queueDurable;
+  if (manifest.queueCap) state.queueCap = manifest.queueCap;
   for (const item of added) await loadSkin(item);
   if (removed.length) cancelDictation();
   // The agent whose chat was open has left: the first one still here takes the page, or none does.
@@ -2427,14 +2560,14 @@ async function init() {
   hydrateIcons(); renderControls();
   try {
     const [manifest] = await Promise.all([request<EnginesResponse>('/api/engines'), loadReadMarkers()]);
-    state.engines = manifest.engines; state.agents = manifest.agents || []; state.defaultCwd = manifest.defaultCwd; state.projectDir = manifest.projectDir || ''; state.fileManager = manifest.fileManager || ''; state.voice = manifest.dictation; state.httpsPort = manifest.httpsPort;
+    state.engines = manifest.engines; state.agents = manifest.agents || []; state.defaultCwd = manifest.defaultCwd; state.projectDir = manifest.projectDir || ''; state.fileManager = manifest.fileManager || ''; state.voice = manifest.dictation; state.httpsPort = manifest.httpsPort; state.queueDurable = !!manifest.queueDurable; state.queueCap = manifest.queueCap || 20;
     enginesSeen = seenOf(manifest);
     try { chatKit = (await import('./kit/kit.js')).setup({ registerRenderer, newSettings, canPress: () => !!state.session && !!capsOf().cardActions, pressAction, readCard }); } catch (err) { console.error('Chat kit failed to load', err); }
     for (const item of state.engines) await loadSkin(item);
     const controllerRoute = /^#(?:coordinator|group)(?:\/|$)/.test(location.hash);
     if (controllerRoute) setCoordinatorMode(true);
     state.engine = controllerRoute ? '' : state.engines[0]?.id || ''; state.ready = true;
-    restoreDraft(); renderDock(); renderHeader(); renderConversation(); connectOverview(); loadUsage(); sidebar(!matchMedia('(max-width:767px)').matches);
+    paintSearchScope(); restoreDraft(); renderDock(); renderHeader(); renderConversation(); connectOverview(); loadUsage(); sidebar(!matchMedia('(max-width:767px)').matches); syncListWhileVisible();
     if (!controllerRoute) await loadLists();
     restoreDraft(); renderHeader(); renderControls(); await followRoute();
     setInterval(loadUsage, 60000);
