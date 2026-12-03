@@ -51,7 +51,14 @@ func shows(model: String) -> Bool {
 }
 let effortNames = profile["effortNames"] as? [String: String] ?? [:]
 let effortSteps = profile["effortSteps"] as? [String: String] ?? [:]
-func shows(effort label: String) -> Bool { shownLabel().hasSuffix(" " + label) }
+// The button names its level with one of the profile's words. Two levels can share a suffix
+// ("Extra High" ends with " High"), so only the longest word the button ends with names it:
+// "… Extra High" is xhigh, never high. A desktop in another language ends with none of them
+// and is left to the slider's place.
+func shows(effort label: String) -> Bool {
+  let shown = shownLabel()
+  return effortNames.values.filter { shown.hasSuffix(" " + $0) }.max { $0.count < $1.count } == label
+}
 // The model menu's rows. "Select model" opens the models and the effort's slider row is "Power":
 // the profile's "selectModelRow" and "effortRow" find them by what the page declares for them
 // (the row's own class, the arrow keys), whatever the desktop's language calls them.

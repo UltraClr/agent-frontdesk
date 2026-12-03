@@ -1352,6 +1352,11 @@ test('controls are found by what the desktop\'s language does not change, their 
   // The slider is read by place in whatever language the desktop speaks, and each step is confirmed
   // by a fresh announcement (the live region is emptied a moment after speaking).
   assert.match(flowOf('codex'), /var settled = shows\(effort: label\) \|\| agrees\(\)/);
+  // "Extra High" ends with " High": the button's level is the longest profile word it ends with,
+  // or an xhigh button would be taken for a high one (and the level never changed). In another
+  // language the button ends with none of them, so it is never mistaken for either.
+  assert.match(flowOf('codex'), /func shows\(effort label: String\) -> Bool \{[\s\S]*?max \{ \$0\.count < \$1\.count \} == label/);
+  assert.match(flowOf('codex'), /let shown = shownLabel\(\)/);
   assert.match(flowOf('codex'), /guard found, settled else/);
   assert.match(flowOf('codex'), /if moved \{ changed\.append\("effort"\) \}/);
   assert.match(flowOf('codex'), /start\.count == (order|effortOrder)\.count/);
