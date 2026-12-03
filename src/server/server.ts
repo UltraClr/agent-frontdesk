@@ -7,7 +7,7 @@ import https from 'node:https';
 import { pathToFileURL } from 'node:url';
 import { ensureCertificate } from './services/tls.js';
 import { ROOT, PUBLIC } from './paths.js';
-import { isLoopbackAddress, lanBindWarning, loadConfig, presentedToken, tokenMatches } from './config.js';
+import { admitsRequest, lanBindWarning, loadConfig, presentedToken, queueFileFor, tokenCookie, tokenMatches } from './config.js';
 import { PluginHost } from './core/plugin-host.js';
 import { SettingsStore } from './core/settings-store.js';
 import { AgentLooks, AVATAR_MAX_BYTES } from './core/agent-looks.js';
@@ -51,7 +51,8 @@ async function createApp({ config = loadConfig(), host: given, hub = new EventHu
   if (!host.engines.size && !host.plugins.size) await host.discover(config.pluginDir);
   const closed = config.closedAgents === true || settings.closedAgents();
   await host.start(id => settings.agent(id), { closed });
-  const runs = new RunService(host, hub, { queueFile: config.queueFile || '' });
+  // The send queue sits beside the settings file this instance was given (or where BRIDGE_QUEUE_FILE names).
+  const runs = new RunService(host, hub, { queueFile: config.queueFile ?? queueFileFor(config.settingsFile) });
   const coordinator = new Coordinator(host, runs, { profile: config.coordinatorProfile });
   const weixin = new Weixin(host, coordinator, runs, channel?.file || weixinFile(config.settingsFile, config.coordinatorProfile), channel?.api, channel?.interval);
   const drafts = new Map<string, Draft>();
@@ -69,17 +70,36 @@ async function createApp({ config = loadConfig(), host: given, hub = new EventHu
   // so what compresses is compressed. Never an event stream: each event goes out as it is written.
   app.use(compression({ threshold: 1024, filter: (req, res) => !/^text\/event-stream/.test(String(res.getHeader('Content-Type') || '')) && compression.filter(req, res) }));
   app.use(express.json({ limit: '1mb' }));
-  // A local console: accept mutations from the same origin only. When a token is configured,
-  // requests from other machines must present it; a browser on this machine still needs none.
+  // A local console: accept mutations from the same origin only. When a token is configured
+  // (BRIDGE_TOKEN), a request from another machine must name it, in a header or in the session
+  // cookie of its sign-in below; a browser on this machine still needs none.
+  const needsToken = '需要访问令牌（BRIDGE_TOKEN）';
+  const admitted = (req: Request, res: Response): boolean => {
+    if (admitsRequest(config, req.socket.remoteAddress, req.headers)) return true;
+    res.status(401).json({ error: needsToken });
+    return false;
+  };
   app.use('/api', (req, res, next) => {
     if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method) && req.headers.origin && req.headers.origin !== `${req.protocol}://${req.get('host')}`) {
       return res.status(403).json({ error: 'Cross-origin requests are not allowed' });
     }
-    if (config.authToken && !isLoopbackAddress(req.socket.remoteAddress)) {
-      const given = presentedToken(req.headers.authorization, str(req.headers['x-frontdesk-token']));
-      if (!tokenMatches(config.authToken, given)) return res.status(401).json({ error: '需要访问令牌（BRIDGE_TOKEN）' });
-    }
+    if (!admitted(req, res)) return;
     next();
+  });
+  // The page's sign-in. A token named in a header (the one the page keeps for this Frontdesk) is
+  // held as a session cookie, so that an event stream, a picture or a download, which cannot carry
+  // a header, is admitted with it. Nothing is kept here: the cookie is the token, out of the page's reach.
+  app.post('/api/session', (req, res) => {
+    if (!config.authToken) return res.sendStatus(204);
+    if (!tokenMatches(config.authToken, presentedToken(req.headers.authorization, str(req.headers['x-frontdesk-token'])))) return res.status(401).json({ error: needsToken });
+    const { name, options } = tokenCookie(req.secure);
+    res.cookie(name, config.authToken, options);
+    res.sendStatus(204);
+  });
+  app.delete('/api/session', (req, res) => {
+    const { name, options } = tokenCookie(req.secure);
+    res.clearCookie(name, options);
+    res.sendStatus(204);
   });
   // Attached files: kept, described and checked in one place (core/attachments.ts).
   const attachments = new AttachmentStore(config.uploadsDir);
@@ -89,8 +109,10 @@ async function createApp({ config = loadConfig(), host: given, hub = new EventHu
     if (!files.length) return res.status(400).json({ error: '请选择文件' });
     res.json({ files: attachments.describe(files) });
   });
-  // Download, rather than execute user-uploaded HTML/SVG in the console origin.
+  // Download, rather than execute user-uploaded HTML/SVG in the console origin. It goes by the
+  // token too: what a page on another machine shows is not left open on the network.
   app.get('/uploads/:filename', (req, res, next) => {
+    if (!admitted(req, res)) return;
     const name = path.basename(req.params.filename);
     // `root` keeps the dot-folder check to the file itself; the project may live under ~/.gemini.
     res.download(name, name, { root: attachments.dir }, err => { if (err) next(err); });

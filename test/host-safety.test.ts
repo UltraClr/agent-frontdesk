@@ -4,8 +4,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { once } from 'node:events';
+import type { AddressInfo } from 'node:net';
 import { EngineEvents } from '../src/server/types.js';
-import { loadConfig, isLoopbackBind, isLoopbackAddress, lanBindWarning, presentedToken, tokenMatches } from '../src/server/config.js';
+import { loadConfig, admitsRequest, isLoopbackBind, isLoopbackAddress, lanBindWarning, presentedToken, queueFileFor, requestToken, tokenCookie, tokenMatches } from '../src/server/config.js';
 import { PluginHost } from '../src/server/core/plugin-host.js';
 import { SettingsStore } from '../src/server/core/settings-store.js';
 import { firstExisting, firstExistingPath } from '../src/server/services/app-assets.js';
@@ -165,4 +167,91 @@ test('a failed helper compile cleans scratch files and surfaces stderr in check(
   assert.equal(checked.available, false);
   assert.match(checked.reason || '', /Xcode 命令行工具/);
   assert.match(checked.reason || '', /no such module AxDriver/);
+});
+
+test('a token set: another machine is admitted by its header or by the cookie of its sign-in; this machine is asked for nothing', () => {
+  const config = { authToken: 'secret-token' }, elsewhere = '192.168.1.5';
+  assert.equal(admitsRequest(config, '127.0.0.1', {}), true, 'a browser on this machine needs no token');
+  assert.equal(admitsRequest(config, '::ffff:127.0.0.1', {}), true);
+  assert.equal(admitsRequest({}, elsewhere, {}), true, 'no token set: nothing is asked');
+  assert.equal(admitsRequest(config, elsewhere, {}), false);
+  assert.equal(admitsRequest(config, elsewhere, { authorization: 'Bearer secret-token' }), true);
+  assert.equal(admitsRequest(config, elsewhere, { authorization: 'Bearer other-token' }), false);
+  assert.equal(admitsRequest(config, elsewhere, { 'x-frontdesk-token': 'secret-token' }), true);
+  assert.equal(admitsRequest(config, elsewhere, { cookie: 'theme=dark; frontdesk_token=secret-token; other=1' }), true, 'the session cookie of the sign-in');
+  assert.equal(admitsRequest(config, elsewhere, { cookie: 'frontdesk_token_secure=secret-token' }), true, 'the https sign-in has a cookie of its own');
+  assert.equal(admitsRequest(config, elsewhere, { cookie: 'frontdesk_token=stale; frontdesk_token_secure=secret-token' }), true, 'any one of the cookies naming the token');
+  assert.equal(admitsRequest(config, elsewhere, { cookie: 'frontdesk_token=other-token' }), false);
+  assert.equal(admitsRequest(config, undefined, { cookie: 'frontdesk_token=other-token' }), false, 'a peer that is not known to be this machine is asked');
+  assert.equal(admitsRequest(config, undefined, { cookie: 'frontdesk_token=secret-token' }), true);
+  assert.equal(requestToken({ authorization: 'Bearer given', cookie: 'frontdesk_token=kept' }), 'given', 'a header is read before a cookie');
+  assert.equal(requestToken({ cookie: 'a=1; frontdesk_token=given%3Bhere; b=2' }), 'given;here', 'a cookie is decoded');
+  assert.equal(requestToken({ cookie: 'frontdesk_token=%E0%A4%A' }), '', 'a cookie that is not decoded is no token');
+  assert.equal(requestToken({ 'x-frontdesk-token': ['one', 'two'] }), 'one,two');
+  const plain = tokenCookie(false), secure = tokenCookie(true);
+  assert.equal(plain.name, 'frontdesk_token');
+  assert.equal(secure.name, 'frontdesk_token_secure', 'a plain-http page can neither read nor replace a secure cookie, so the schemes do not share one');
+  assert.deepEqual(plain.options, { httpOnly: true, sameSite: 'strict', secure: false, path: '/' });
+  assert.equal(secure.options.secure, true);
+  assert.equal(secure.options.httpOnly, true);
+  assert.equal(secure.options.sameSite, 'strict');
+});
+
+test('the sign-in holds a presented token as a session cookie the page cannot read, and the sign-out clears it', async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'frontdesk-session-')), settingsFile = path.join(directory, 'settings.json');
+  const started = async (authToken?: string) => {
+    const context = await createApp({ host: new PluginHost(), config: { ...loadConfig(), uploadsDir: directory, settingsFile, authToken } });
+    const server = context.app.listen(0, '127.0.0.1'); await once(server, 'listening');
+    t.after(async () => { server.close(); await context.dispose(); });
+    return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  };
+  const base = await started('test-token');
+  const refused = await fetch(`${base}/api/session`, { method: 'POST', headers: { Authorization: 'Bearer other-token' } });
+  assert.equal(refused.status, 401);
+  assert.equal(refused.headers.get('set-cookie'), null, 'a wrong token is held for no one');
+  assert.equal((await fetch(`${base}/api/session`, { method: 'POST' })).status, 401, 'the sign-in itself names the token');
+  const signed = await fetch(`${base}/api/session`, { method: 'POST', headers: { Authorization: 'Bearer test-token' } });
+  assert.equal(signed.status, 204);
+  const cookie = signed.headers.get('set-cookie') || '';
+  assert.match(cookie, /^frontdesk_token=test-token;/);
+  assert.match(cookie, /;\s*Path=\/;/);
+  assert.match(cookie, /;\s*HttpOnly;/);
+  assert.match(cookie, /;\s*SameSite=Strict/);
+  assert.doesNotMatch(cookie, /;\s*Secure/, 'plain http: the https sign-in uses the other cookie');
+  const held = cookie.split(';')[0] || '';
+  assert.equal(admitsRequest({ authToken: 'test-token' }, '192.168.1.5', { cookie: held }), true, 'what the sign-in held admits another machine');
+  const left = await fetch(`${base}/api/session`, { method: 'DELETE', headers: { Cookie: held } });
+  assert.equal(left.status, 204);
+  assert.match(left.headers.get('set-cookie') || '', /^frontdesk_token=;.*Expires=/);
+  const open = await started(undefined);
+  const nothing = await fetch(`${open}/api/session`, { method: 'POST' });
+  assert.equal(nothing.status, 204);
+  assert.equal(nothing.headers.get('set-cookie'), null, 'with no token configured there is nothing to hold');
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+});
+
+test('an attachment goes by the token too: what a page on another machine shows is not left open on the network', () => {
+  const source = fs.readFileSync(path.join(import.meta.dirname, '../src/server/server.ts'), 'utf8');
+  const route = source.slice(source.indexOf("app.get('/uploads/:filename'"), source.indexOf('res.download(name, name'));
+  assert.ok(route.length > 0, 'the /uploads route is found');
+  assert.match(route, /if \(!admitted\(req, res\)\) return;/, 'it is admitted like the API');
+});
+
+test('the send queue sits beside the settings file an instance is given, unless a file is named', async t => {
+  const previous = process.env.BRIDGE_QUEUE_FILE;
+  t.after(() => { if (previous === undefined) delete process.env.BRIDGE_QUEUE_FILE; else process.env.BRIDGE_QUEUE_FILE = previous; });
+  delete process.env.BRIDGE_QUEUE_FILE;
+  assert.equal(queueFileFor('/state/settings.json'), '/state/settings-queue.json');
+  assert.equal(queueFileFor(undefined), '');
+  assert.equal(loadConfig().queueFile, undefined, 'unset until the instance has its settings file');
+  process.env.BRIDGE_QUEUE_FILE = '/elsewhere/queue.json';
+  assert.equal(loadConfig().queueFile, '/elsewhere/queue.json', 'a named file is kept');
+  delete process.env.BRIDGE_QUEUE_FILE;
+
+  // An instance given its own settings file (a preview, a test) keeps its queue there too.
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'frontdesk-queue-place-')), settingsFile = path.join(directory, 'settings.json');
+  const context = await createApp({ host: new PluginHost(), config: { ...loadConfig(), settingsFile, queueFile: undefined } });
+  t.after(async () => { await context.dispose(); fs.rmSync(directory, { recursive: true, force: true }); });
+  context.runs.enqueue('first', 's', { prompt: 'held', attachments: [] });
+  assert.equal(fs.existsSync(path.join(directory, 'settings-queue.json')), true, 'written beside the settings file');
 });

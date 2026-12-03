@@ -360,6 +360,53 @@ test('native history observer polls rarely when the engine already watches the s
   assert.equal(observer.observers.size, 0);
   observer.dispose();
 });
+test('a session the engine watches is read on the tight interval again while a turn runs, and rarely once it has ended', async () => {
+  const host = new PluginHost(), hub = new EventHub();
+  let reads = 0, busy = false, notify: (() => void) | undefined;
+  host.register(fake<Engine>({ ...required, id: 'native',
+    read: async () => { reads++; return fake<History>({ session: fake<UnifiedSession>({ id: 's', status: busy ? 'busy' : 'idle' }), turns: [] }); },
+    watchSession: (_id, changed) => { notify = changed; return () => { notify = undefined; }; },
+  }));
+  const observer = new SessionObserver(host, hub, noRuns(), { intervalMs: 20, fallbackMs: 10_000 });
+  const release = observer.acquire('native', 's');
+  const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+  await wait(100);
+  const idle = reads;
+  assert.ok(idle <= 3, `nothing running: read once, then rarely (${idle})`);
+  // A turn starts in the desktop: the watch says so, and the read it brings finds the turn running.
+  busy = true; notify?.();
+  await wait(320);
+  const started = reads;
+  assert.ok(started > idle, 'the watch brought a read');
+  await wait(160);
+  assert.ok(reads > started + 3, `a turn running: read on the tight interval (${reads - started})`);
+  busy = false;
+  await wait(60);
+  const ended = reads;
+  await wait(120);
+  assert.ok(reads <= ended + 2, `the turn ended: rarely again (${reads - ended})`);
+  release(); observer.dispose();
+});
+
+test('Codex: its watch tells the listeners when a turn starts or takes a step, not on every word it streams', () => {
+  const { bridge } = fakeCodex();
+  let live: ((state: LiveThread) => void) | undefined;
+  bridge.desktop = fake<CodexDesktopIpc>({ watch: (_id, on) => { live = on; return { close() {} }; } });
+  let told = 0;
+  const release = bridge.watchSession('th', () => { told++; });
+  const said = (turns: unknown[]) => must(live)({ requests: [], turns, owner: 'desktop' });
+  const asked = { type: 'userMessage', text: 'a story' }, reply = (text: string) => ({ type: 'agentMessage', text });
+  said([{ turnId: 't1', items: [asked, reply('once')] }]);
+  assert.equal(told, 1, 'the first state is told');
+  said([{ turnId: 't1', items: [asked, reply('once upon')] }]);
+  assert.equal(told, 1, 'a word streamed into the same item is not');
+  said([{ turnId: 't1', items: [asked, reply('once upon a time'), { type: 'commandExecution' }] }]);
+  assert.equal(told, 2, 'a step is');
+  said([{ turnId: 't1', items: [asked, reply('once upon a time'), { type: 'commandExecution' }] }, { turnId: 't2', items: [] }]);
+  assert.equal(told, 3, 'a turn that starts is');
+  release();
+});
+
 test('SQLite reader reads with bound parameters and rejects writes', (t) => {
   const Database = __node_sqlite.DatabaseSync;
   const { readSqlite } = __services_sqlite_reader;

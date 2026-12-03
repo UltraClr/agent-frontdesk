@@ -313,6 +313,7 @@ const EN: Record<string, string> = {
   // settings
   '语言': 'Language', '主题': 'Theme', '跟随系统': 'System', '浅色': 'Light', '深色': 'Dark', 'AI 对话框位置': 'Speech bubbles', '头像下方': 'Below', '头像右侧': 'Beside',
   'Agent 栏': 'Agent rail', '紧凑': 'Compact', '展开': 'Wide', '展开 Agent 栏': 'Widen the agent rail', '收起 Agent 栏': 'Narrow the agent rail', '重命名聊天': 'Rename chat', '请输入新的聊天标题': 'Enter a new title', '这个引擎不能在工作台改名': "This AI can't be renamed from the workbench", '没能给这个聊天改名': "Couldn't rename this chat", 'ChatGPT 对话不能在工作台改名': "ChatGPT chats can't be renamed from the workbench",
+  '需要访问令牌：请输入这台 Frontdesk 的 BRIDGE_TOKEN。留空并确定会清除已保存的令牌。': 'An access token is needed. Enter the BRIDGE_TOKEN of this Frontdesk. Leave it empty and choose OK to forget the saved token.',
   '停止这一轮': 'Stop this turn', '只停止这一轮，不会取消已派发的其他工作': 'This stops only that turn. Other already-dispatched work keeps running.',
   '停止这一轮？只停止这个成员正在执行的这一轮，其他已派发的工作会继续。': 'Stop this turn? Only this member’s in-flight turn stops. Other already-dispatched work keeps running.',
   '找不到这一轮投递': 'That turn was not found', '这一轮还没有在桌面执行，或已经结束': 'That turn is not running on the desktop, or it has already ended',

@@ -21,7 +21,7 @@ function isLoopbackAddress(address: string | undefined): boolean {
 function lanBindWarning(config: { host: string; port: number; authToken?: string }): string | null {
   if (isLoopbackBind(config.host)) return null;
   if (config.authToken) {
-    return `Agent Frontdesk is listening on ${config.host}:${config.port}. Requests from other machines must send BRIDGE_TOKEN (Authorization: Bearer … or X-Frontdesk-Token).`;
+    return `Agent Frontdesk is listening on ${config.host}:${config.port}. Requests from other machines must send BRIDGE_TOKEN (Authorization: Bearer … or X-Frontdesk-Token). A browser asks for it, or open the page with #token=… in its address.`;
   }
   return `WARNING: Agent Frontdesk is listening on ${config.host}:${config.port} with no login. Send, stop, and file-preview APIs are unauthenticated on the local network. Set BRIDGE_TOKEN to require a token, or bind HOST to 127.0.0.1.`;
 }
@@ -36,6 +36,42 @@ function tokenMatches(expected: string, given: string): boolean {
   if (!expected || !given) return false;
   const a = Buffer.from(expected), b = Buffer.from(given);
   return a.length === b.length && timingSafeEqual(a, b);
+}
+// The page's sign-in holds the token as a session cookie, so that what cannot carry a header (an
+// event stream, a picture, a download) is admitted with it. One cookie per scheme: a browser lets
+// a plain-http page neither read nor replace the cookie an https page set as secure.
+const TOKEN_COOKIES = { http: 'frontdesk_token', https: 'frontdesk_token_secure' } as const;
+type TokenHeaders = { authorization?: string; 'x-frontdesk-token'?: string | string[]; cookie?: string };
+/** Every token the request's cookies name (both schemes' cookies, in the order they are sent). */
+function cookieTokens(cookie: string | undefined): string[] {
+  const out: string[] = [];
+  for (const part of String(cookie || '').split(';')) {
+    const [name, ...rest] = part.trim().split('=');
+    if (name !== TOKEN_COOKIES.http && name !== TOKEN_COOKIES.https) continue;
+    try { out.push(decodeURIComponent(rest.join('='))); } catch { /* not a token as it was written */ }
+  }
+  return out;
+}
+/** The token a request names: in a header (a script's, or the page's own request), else in its session cookie. */
+function requestToken(headers: TokenHeaders): string {
+  const header = Array.isArray(headers['x-frontdesk-token']) ? headers['x-frontdesk-token'].join(',') : headers['x-frontdesk-token'];
+  return presentedToken(headers.authorization, header) || cookieTokens(headers.cookie)[0] || '';
+}
+/** The send queue of an instance that names no file: beside its settings file, named after it. */
+function queueFileFor(settingsFile: string | undefined): string {
+  return settingsFile ? path.join(path.dirname(settingsFile), `${path.basename(settingsFile, '.json')}-queue.json`) : '';
+}
+/**
+ * Whether a request may use the API when a token is set (BRIDGE_TOKEN). One from this machine (the
+ * default bind) needs nothing; one from another machine names the token.
+ */
+function admitsRequest(config: { authToken?: string }, remoteAddress: string | undefined, headers: TokenHeaders): boolean {
+  if (!config.authToken || isLoopbackAddress(remoteAddress)) return true;
+  return tokenMatches(config.authToken, requestToken(headers)) || cookieTokens(headers.cookie).some(token => tokenMatches(config.authToken!, token));
+}
+/** The cookie a sign-in sets on this request's scheme (and the one a sign-out clears). */
+function tokenCookie(secure: boolean): { name: string; options: { httpOnly: true; sameSite: 'strict'; secure: boolean; path: '/' } } {
+  return { name: secure ? TOKEN_COOKIES.https : TOKEN_COOKIES.http, options: { httpOnly: true, sameSite: 'strict', secure, path: '/' } };
 }
 
 function executable(env: string, candidates: Array<string | null | undefined>): string | null {
@@ -95,7 +131,10 @@ function loadConfig(env: NodeJS.ProcessEnv = process.env): BridgeConfig {
     // What the person chose in the console (which agents are on). Local to this checkout, not committed.
     settingsFile,
     // Workbench send queue (not the desktop's). Local, not committed.
-    queueFile: env.BRIDGE_QUEUE_FILE || path.join(path.dirname(settingsFile), path.basename(settingsFile, '.json') + '-queue.json'),
+    // Workbench send queue (not the desktop's). BRIDGE_QUEUE_FILE names a file; unset, it is the
+    // one beside the settings file the instance is given (queueFileFor, in createApp), so an
+    // instance with its own settings file keeps its own queue.
+    queueFile: env.BRIDGE_QUEUE_FILE || undefined,
     // Isolation/preview: only agents explicitly set to true in the settings file are started.
     // The ordinary workbench leaves this unset, so installed engines with no entry still auto-enable.
     closedAgents: flag(env.BRIDGE_CLOSED_AGENTS),
@@ -130,4 +169,4 @@ function winSpawnArgs<T extends object = Record<string, unknown>>(
   }
   return [file, [...args], options];
 }
-export { loadConfig, winSpawnArgs, isLoopbackBind, isLoopbackAddress, lanBindWarning, presentedToken, tokenMatches };
+export { loadConfig, winSpawnArgs, isLoopbackBind, isLoopbackAddress, lanBindWarning, presentedToken, tokenMatches, requestToken, admitsRequest, tokenCookie, queueFileFor };

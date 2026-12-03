@@ -59,3 +59,20 @@ test('without a queue file the workbench queue is not durable', () => {
   assert.equal(service.queueDurable, false);
   service.dispose();
 });
+
+test('a queue that never held anything writes no file', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'frontdesk-queue-empty-')), file = path.join(dir, '.frontdesk-queue.json');
+  const host = new PluginHost(); host.register(provider());
+  const service = new RunService(host, new EventHub(), { queueFile: file });
+  assert.equal(service.queueDurable, true);
+  service.dispose();
+  assert.equal(fs.existsSync(file), false, 'a start and a stop with nothing waiting write nothing');
+  // Once a file is there, it is kept current: emptied when the last message went out.
+  const again = new RunService(host, new EventHub(), { queueFile: file });
+  again.enqueue('fixture', 'session', { prompt: 'held', attachments: [] });
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).items.length, 1);
+  again.dequeue('fixture', 'session', again.queued('fixture', 'session')[0]!.id);
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).items.length, 0);
+  again.dispose();
+  fs.rmSync(dir, { recursive: true, force: true });
+});

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { presentHistory } from '../core/presentation.js';
 import type { PluginHost } from '../core/plugin-host.js';
 import type { EventHub } from '../core/event-hub.js';
-import type { RunService } from '../core/run-service.js';
+import { sessionBusy, type RunService } from '../core/run-service.js';
 import type { History } from '../../shared/contract.js';
 import { list, parseJson } from '../../shared/guards.js';
 
@@ -26,6 +26,8 @@ class SessionObserver {
       const target = this.host.get(engine);
       const entry: Observer = { refs: 0, pending: false, stopped: false, digest: '', messages: new Set(), held: '[]' };
       found = entry;
+      // A turn in progress, as the last read saw it.
+      let running = false;
       // What the desktop is holding for the running turn, sent even while a console run is live.
       const held = (history: History | null | undefined) => {
         const queue = JSON.stringify(history?.session?.metadata?.desktopQueue || []);
@@ -41,6 +43,7 @@ class SessionObserver {
         entry.pending = true;
         try {
           const history = await this.read(engine, id);
+          running = sessionBusy(history);
           entry.held = JSON.stringify(history?.session?.metadata?.desktopQueue || []);
           const snapshot = presentHistory(history);
           if (entry.stopped || this.runs.get(engine, id)) return;
@@ -54,17 +57,27 @@ class SessionObserver {
         finally { entry.pending = false; }
       };
       this.observers.set(key, entry);
+      // An engine that watches its session is read rarely while nothing runs (its watch says when
+      // something changed) and as often as the others while a turn does: the watch tells of a
+      // turn's requests and steps, not of every word it streams.
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const arm = () => {
+        clearTimeout(timer);
+        if (entry.stopped) return;
+        // The next read is spaced by what the one before it saw (a running turn: soon).
+        timer = setTimeout(() => { void read().then(arm); }, target.watchSession && !running ? this.fallbackMs : this.intervalMs);
+        timer.unref?.();
+      };
       let refresh: ReturnType<typeof setTimeout> | undefined;
       const releaseNative = target.watchSession?.(id, () => {
         if (refresh || entry.stopped || this.runs.get(engine, id)) return;
-        refresh = setTimeout(() => { refresh = undefined; read(); }, 250);
+        // Read once now, then space the polls by what that read saw.
+        refresh = setTimeout(() => { refresh = undefined; void read().then(arm); }, 250);
         refresh.unref?.();
       });
-      // When the engine already watches the session, a tight poll is only a safety net.
-      const timer = setInterval(read, target.watchSession ? this.fallbackMs : this.intervalMs); timer.unref?.();
 
-      entry.stop = () => { entry.stopped = true; clearInterval(timer); clearTimeout(refresh); releaseNative?.(); };
-      read();
+      entry.stop = () => { entry.stopped = true; clearTimeout(timer); clearTimeout(refresh); releaseNative?.(); };
+      arm(); read();
     }
     const entry = found;
     entry.refs++;

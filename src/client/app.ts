@@ -6,7 +6,7 @@ import './kit/kit.css';
 import { t, say, locale, language, translateDocument } from './js/i18n.js';
 import { DraftBook, ReadMarkers, activityTime, readTime, visibleReplyTime, viewKey, isViewOf, preferredSession, quotaLabel, coordinatorTargets, deliveryReceipts, sessionDisplayTitle, tabTitle, shouldNotify, matchesSessionQuery, sessionSearchHaystack } from './js/navigation.js';
 import { createStore } from './js/store.js';
-import { request, answer, connect, sessionUrl, type RequestOptions } from './js/api.js';
+import { request, answer, connect, sessionUrl, takeTokenFromAddress, signIn, signOut, saveToken, type RequestOptions } from './js/api.js';
 import { nativeDictation, browserDictation, VoiceUnavailable } from './js/dictation.js';
 import { dictationOrder, AUTO_VOICE, BROWSER_VOICE } from '../shared/dictation.js';
 import { escape, icon, hydrateIcons, registerRenderer, renderers, markdown, character, quotaMeter, quotaCard, speechLine, windowName, onRenderers, needRenderer } from './js/renderers.js';
@@ -24,7 +24,7 @@ import { referenceChoices, insertReference, referenceMeta } from './js/reference
 import { fileActions, actionButtons, filePopover } from './js/file-actions.js';
 import { byId, closest, find, findAll, nodeOf } from './js/dom.js';
 import { watchTyping } from './js/composing.js';
-import { get, isBag, messageOf, str } from '../shared/guards.js';
+import { errorField, get, isBag, messageOf, str } from '../shared/guards.js';
 import type { ConversationStore, PageTurn } from './js/store.js';
 import type { DictationSession } from './js/dictation.js';
 import type { DraftAttachment } from './js/navigation.js';
@@ -2553,13 +2553,34 @@ document.addEventListener('click', event => {
   if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) dialog.close();
 });
 
+// The server set BRIDGE_TOKEN and this page holds no token it takes (a page on another machine).
+// One that is typed is kept and signed in with; one left empty asks to forget what was kept.
+async function askForToken(): Promise<boolean> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const typed = window.prompt(t('需要访问令牌：请输入这台 Frontdesk 的 BRIDGE_TOKEN。留空并确定会清除已保存的令牌。'), '');
+    if (typed === null) return false;
+    if (!typed.trim()) { await signOut(); return false; }
+    saveToken(typed.trim());
+    if (await signIn()) return true;
+  }
+  return false;
+}
+
 async function init() {
   translateDocument();
   applyAppearance(); drawAvatar();
   for (const id of ['model', 'effort', 'permission'] as const) enhanceSelect($(id));
   hydrateIcons(); renderControls();
   try {
-    const [manifest] = await Promise.all([request<EnginesResponse>('/api/engines'), loadReadMarkers()]);
+    // A page on another machine (BRIDGE_TOKEN): the token in the address is kept, and the one kept signs in.
+    takeTokenFromAddress(); await signIn();
+    let manifest: EnginesResponse;
+    try { [manifest] = await Promise.all([request<EnginesResponse>('/api/engines'), loadReadMarkers()]); }
+    catch (err) {
+      // The server asks for a token this page does not have: ask for it, then read again.
+      if (errorField(err, 'status') !== 401 || !(await askForToken())) throw err;
+      [manifest] = await Promise.all([request<EnginesResponse>('/api/engines'), loadReadMarkers()]);
+    }
     state.engines = manifest.engines; state.agents = manifest.agents || []; state.defaultCwd = manifest.defaultCwd; state.projectDir = manifest.projectDir || ''; state.fileManager = manifest.fileManager || ''; state.voice = manifest.dictation; state.httpsPort = manifest.httpsPort; state.queueDurable = !!manifest.queueDurable; state.queueCap = manifest.queueCap || 20;
     enginesSeen = seenOf(manifest);
     try { chatKit = (await import('./kit/kit.js')).setup({ registerRenderer, newSettings, canPress: () => !!state.session && !!capsOf().cardActions, pressAction, readCard }); } catch (err) { console.error('Chat kit failed to load', err); }

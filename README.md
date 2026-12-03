@@ -178,7 +178,8 @@ All optional. Frontdesk finds standard install locations by itself.
 | `BRIDGE_EXPORTS_DIR` | Where the whole record of a long chat you refer to is written as Markdown, when the message carries it shortened (kept 30 days) | `exports/` in the project |
 | `BRIDGE_SETTINGS_FILE` | Where it keeps which AIs are on, their names and order | `.frontdesk.json` in the project |
 | `BRIDGE_CLOSED_AGENTS` | When `1` / `true` / `yes`, only agents set to `true` in the settings file are started | unset (ordinary workbench auto-enables installed engines with no entry) |
-| `BRIDGE_TOKEN` | Token required of API clients that are not on this machine, when set | unset |
+| `BRIDGE_TOKEN` | When set, every request from another machine must name it. A script sends `Authorization: Bearer …` or `X-Frontdesk-Token`; a page on another device asks for it, or takes it once from `#token=…` at the end of its address | unset |
+| `BRIDGE_QUEUE_FILE` | Where messages waiting behind a running turn are kept, in plain text, so they are still sent after a restart | `<settings file>-queue.json`, beside the settings file |
 | `BRIDGE_COORDINATOR_PROFILE` | Name for an instance's coordinator, group and WeChat bindings | unnamed default profile |
 | `BRIDGE_PLUGIN_DIR` | Folder the plugins are loaded from | `dist/server/plugins` |
 | `BRIDGE_MODEL_CATALOG` | JSON file of model IDs for AIs that cannot list their own | none |
@@ -197,7 +198,7 @@ All optional. Frontdesk finds standard install locations by itself.
 
 ## Security and privacy
 
-- The server listens on your own machine only and has no login, so do not expose it to the internet. If you set `HOST` to a non-loopback address, set `BRIDGE_TOKEN` or the send, stop and file-preview APIs are unauthenticated on the local network (startup prints a warning).
+- The server listens on your own machine only and has no login, so do not expose it to the internet. If you set `HOST` to a non-loopback address, set `BRIDGE_TOKEN`, or the send, stop and file APIs are unauthenticated on the local network (startup prints a warning). A page on another device keeps the token it is given in that browser, and the server holds it as an `HttpOnly` session cookie, which is what admits its streams, pictures and downloads. Messages waiting in the send queue are kept in plain text until they are sent (`BRIDGE_QUEUE_FILE`).
 - Chats stay on your computer. There is no telemetry and no server of ours
 - Voice input and quota use Claude Code's own sign-in, read on the server only
 - On macOS, the Accessibility permission goes to the terminal that runs Frontdesk (Windows uses UI Automation with no system-wide Accessibility grant)

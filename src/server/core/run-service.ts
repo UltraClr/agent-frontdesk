@@ -290,6 +290,9 @@ class RunService {
       if (!parts) continue;
       for (const item of list) items.push({ engine: parts[0], sessionId: parts[1], id: item.id, input: item.input, at: item.at });
     }
+    // Nothing waiting and no file yet: leave it so. A start and a stop with an empty queue write
+    // nothing, where the workbench keeps nothing else.
+    if (!items.length && !fs.existsSync(this.queueFile)) { this.queueDurable = true; return; }
     try {
       fs.mkdirSync(path.dirname(this.queueFile), { recursive: true });
       const draft = `${this.queueFile}.tmp`;

@@ -972,7 +972,11 @@ class CodexBridge extends EventEmitter {
         entry.liveTurns = turns;
         for (const listener of entry.replyListeners) listener(turns);
         const plans = codexDesktop.plansOf(turns);
-        const next = JSON.stringify([requests, plans, owner]);
+        // Told apart by the requests and the plans, the owner, and each turn with its number of
+        // items: a turn that starts or takes a step tells the listeners (a page showing it reads
+        // again), a word streamed into the same item does not.
+        const outline = list(turns).map(turn => `${str(get(turn, 'turnId')) || str(get(turn, 'id'))}:${list(get(turn, 'items')).length}`).join('|');
+        const next = JSON.stringify([requests, plans, owner, outline]);
         if (signature === next) return;
         signature = next;
         // A lost subscription is not evidence that the desktop cleared a request.

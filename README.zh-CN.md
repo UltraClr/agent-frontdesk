@@ -178,7 +178,8 @@ Frontdesk 是跑在你电脑上的一个小服务。它读各家桌面应用留�
 | `BRIDGE_EXPORTS_DIR` | 引用的聊天太长、消息里做了精简时，完整记录写成 Markdown 的存放位置（保留 30 天） | 项目里的 `exports/` |
 | `BRIDGE_SETTINGS_FILE` | 哪些 AI 开着、它们的名字和顺序存在哪 | 项目里的 `.frontdesk.json` |
 | `BRIDGE_CLOSED_AGENTS` | 设为 `1` / `true` / `yes` 时，只启动设置文件里明确为 `true` 的引擎 | 不设置（日常工作台仍会自动打开未写入的已安装引擎） |
-| `BRIDGE_TOKEN` | 若设置，非本机的 API 请求必须带上这个令牌 | 不设置 |
+| `BRIDGE_TOKEN` | 若设置，非本机的每个请求都必须带上这个令牌。脚本用 `Authorization: Bearer …` 或 `X-Frontdesk-Token`；其他设备上的页面会向你询问，也可以在地址末尾加一次 `#token=…` | 不设置 |
+| `BRIDGE_QUEUE_FILE` | 排队等待发送的消息存放位置（明文），重启后仍会发出 | 设置文件旁边的 `<设置文件>-queue.json` |
 | `BRIDGE_COORDINATOR_PROFILE` | 区分不同实例的总控、群聊和微信绑定 | 无名称的默认配置 |
 | `BRIDGE_PLUGIN_DIR` | 从哪个目录加载插件 | `dist/server/plugins` |
 | `BRIDGE_MODEL_CATALOG` | 给列不出自己模型的 AI 用的模型 ID JSON 文件 | 无 |
@@ -197,7 +198,7 @@ Frontdesk 是跑在你电脑上的一个小服务。它读各家桌面应用留�
 
 ## 安全与隐私
 
-- 服务只监听本机，没有登录，不要把它暴露到公网。如果把 `HOST` 绑到非回环地址，请设置 `BRIDGE_TOKEN`，否则发送、停止和文件预览接口在局域网上是没有鉴权的（启动时会打印警告）。
+- 服务只监听本机，没有登录，不要把它暴露到公网。如果把 `HOST` 绑到非回环地址，请设置 `BRIDGE_TOKEN`，否则发送、停止和文件接口在局域网上是没有鉴权的（启动时会打印警告）。其他设备上的页面会把令牌保存在那个浏览器里，服务端以 `HttpOnly` 会话 cookie 的形式持有它，事件流、图片和下载靠这个 cookie 放行。排队等待发送的消息会以明文保存到发出为止（`BRIDGE_QUEUE_FILE`）。
 - 聊天都留在你的电脑上，没有遥测，也没有我们的服务器
 - 语音输入和额度用的是 Claude Code 自己的登录信息，只在服务端读取
 - 在 macOS 上，辅助功能权限给的是运行 Frontdesk 的那个终端（Windows 使用 UI Automation，无需系统级辅助功能授权）

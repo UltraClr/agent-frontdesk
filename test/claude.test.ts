@@ -1911,3 +1911,24 @@ test('Claude: with the desktop closed a signed-in CLI reads as connected, and a 
   assert.ok(args.includes('--permission-prompt-tool'), 'tool questions still come back as cards');
   bridge.dispose();
 });
+
+test('Claude: a dialog the desktop app is already waiting on is listed for the inbox, as one only the desktop can answer', async t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-home-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const indexDir = path.join(home, 'Library/Application Support/Claude/claude-code-sessions/acct/org');
+  const project = path.join(home, '.claude/projects/-work');
+  fs.mkdirSync(indexDir, { recursive: true }); fs.mkdirSync(project, { recursive: true });
+  const at = Date.now(), line = (record: object) => `${JSON.stringify(record)}\n`;
+  const entry = (name: string, extra: object = {}) => fs.writeFileSync(path.join(indexDir, `local_${name}.json`), JSON.stringify({ sessionId: `local_${name}`, cliSessionId: name, cwd: '/work', title: name, model: 'claude-opus-5-5', lastTurnEdgeAt: at + 1, latestUserFrameAt: at, ...extra }));
+  // A turn that waits on computer use: its last record is the call, with no answer after it.
+  const waiting = (uuid: string) => line({ ...human(uuid, '看看 ChatGPT', { timestamp: new Date(at).toISOString() }) }) + line({ type: 'assistant', uuid: `a-${uuid}`, message: { content: [{ type: 'tool_use', id: `t-${uuid}`, name: 'mcp__computer-use__request_access', input: { apps: ['ChatGPT'], reason: '看写作块' } }], stop_reason: 'tool_use' } });
+  const settled = (uuid: string) => line(human(uuid, '你好', { timestamp: new Date(at).toISOString() })) + line(say(`a-${uuid}`, '你好，有什么可以帮你'));
+  entry('s-1', { title: '看写作块' }); fs.writeFileSync(path.join(project, 's-1.jsonl'), waiting('u1'));
+  entry('s-2', { title: '已结束' }); fs.writeFileSync(path.join(project, 's-2.jsonl'), settled('u2'));
+  entry('s-3', { title: '归档的', isArchived: true }); fs.writeFileSync(path.join(project, 's-3.jsonl'), waiting('u3'));
+  const bridge = new ClaudeBridge({ home, desktopHome: macDesktopHome(home), env: {}, bin: null, desktop: fake<ClaudeDesktop>({ check: async () => ({ available: true }) }) });
+  const pending = bridge.listWaiting();
+  assert.deepEqual(pending.map(item => [item.sessionId, item.kind, item.requestId, item.title, item.sessionTitle, item.project, item.desktopOnly]),
+    [['s-1', 'approval', 'desktop:t-u1', 'Claude 桌面版在等你批准', '看写作块', '/work', true]], 'the chat that waits, and not the one that ended or the archived one');
+  bridge.dispose();
+});
