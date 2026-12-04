@@ -58,6 +58,38 @@ test('assistant notices fire once per complete message, never once per token or 
   assert.equal(inbox.ingest(feed.snapshot().notices).length, 1); assert.equal(inbox.ingest(feed.snapshot().notices).length, 0);
   assert.equal(previewText('a'.repeat(300), 100).length, 101); feed.dispose();
 });
+test('a turn left running after its log went quiet is settled as interrupted, and revives on the turn\'s own next record', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-stale-')), file = path.join(dir, 'history.jsonl');
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const append = (payload: object, at: Date) => fs.appendFileSync(file, JSON.stringify({ type: 'event_msg', timestamp: at.toISOString(), payload }) + '\n');
+  // A turn started a day ago: the desktop was quit mid-turn, so no terminal record was written.
+  const day = new Date(Date.now() - 24 * 60 * 60_000);
+  append({ type: 'task_started', turn_id: 'orphan' }, day);
+  fs.utimesSync(file, day, day);
+  const reader = new CodexLifecycle(), first = await reader.read(file);
+  assert.equal(first.latest?.status, 'interrupted');
+  assert.equal(first.latest?.statusEvidence, 'stale_task_started');
+  assert.equal(first.turns.get('orphan')?.status, 'interrupted');
+  // The turn's own next progress record (a Mac slept past the threshold) makes it live again.
+  append({ type: 'item_completed', turn_id: 'orphan', item: { type: 'agentMessage' } }, new Date());
+  const revived = await reader.read(file);
+  assert.equal(revived.latest?.status, 'running'); assert.equal(revived.latest?.statusEvidence, 'task_started');
+  // A settings record alone does not revive it: it is written to idle threads too.
+  const stale = new CodexLifecycle(), entry = stale.fresh();
+  stale.record(entry, { type: 'event_msg', payload: { type: 'task_started', turn_id: 't' }, timestamp: day.toISOString() });
+  entry.lastActivityAt = day.getTime();
+  stale.settle(entry);
+  assert.equal(entry.latest?.status, 'interrupted');
+  stale.record(entry, { type: 'event_msg', payload: { type: 'thread_settings_applied' } });
+  assert.equal(entry.latest?.status, 'interrupted');
+});
+test('a running turn whose log is being written is not settled', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-live-')), file = path.join(dir, 'history.jsonl');
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(file, JSON.stringify({ type: 'event_msg', timestamp: new Date().toISOString(), payload: { type: 'task_started', turn_id: 'live' } }) + '\n');
+  const reader = new CodexLifecycle(), entry = await reader.read(file);
+  assert.equal(entry.latest?.status, 'running');
+});
 test('an older turn finishing cannot stop a newer running turn', () => {
   const reader = new CodexLifecycle(), entry = reader.fresh();
   reader.record(entry, { type: 'event_msg', payload: { type: 'task_started', turn_id: 'old' } });

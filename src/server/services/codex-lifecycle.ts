@@ -11,8 +11,18 @@ export interface LifecycleTurn { id: string; status: string; statusEvidence: str
 export interface LifecycleMessage { id: string; turnId: string | null; preview: string; phase: string; at: number }
 export interface LifecycleEntry {
   offset: number; buffer: string; decoder: StringDecoder; turns: Map<string, LifecycleTurn>; messages: LifecycleMessage[];
-  currentTurnId: string | null; latest: LifecycleTurn | null; cwd: string; pendingRead?: Promise<void> | null;
+  currentTurnId: string | null; latest: LifecycleTurn | null; cwd: string;
+  // When the log last grew (ms): a turn "started" whose log went quiet is no longer running
+  // (the desktop was quit or killed mid-turn, so no task_complete/turn_aborted was ever written).
+  lastActivityAt?: number;
+  pendingRead?: Promise<void> | null;
 }
+// A "running" turn whose log has not grown for this long ended without a terminal record: the
+// desktop was quit or killed mid-turn, so no task_complete/turn_aborted was ever written and the
+// turn would otherwise read as running forever. Kept well above a genuine quiet stretch (a long
+// command can leave the log silent for a while; a sleeping Mac for a whole night is the longest
+// seen), so a live turn is never settled this way.
+const STALE_RUNNING_MS = 12 * 60 * 60_000;
 
 // thread/read synthesizes "interrupted" for an unloaded, still-running desktop
 // turn. The append-only task lifecycle is the authority for those conversations.
@@ -26,13 +36,26 @@ class CodexLifecycle {
     while (this.files.size > this.maxFiles) { const oldest = this.files.keys().next().value; if (oldest === undefined) break; this.files.delete(oldest); }
     if (!entry.pendingRead) entry.pendingRead = this.update(file, entry).finally(() => { entry.pendingRead = null; });
     await entry.pendingRead;
+    this.settle(entry);
     return entry;
+  }
+  // A turn left "running" after the log went quiet for STALE_RUNNING_MS ended without a terminal
+  // record (the desktop was quit or killed mid-turn). It is read as interrupted from when the log
+  // last grew, so it no longer shows as a live turn — not as a completion, which it never was.
+  settle(entry: LifecycleEntry): void {
+    const last = entry.latest;
+    if (last?.status !== 'running' || !entry.lastActivityAt || Date.now() - entry.lastActivityAt < STALE_RUNNING_MS) return;
+    const ended: LifecycleTurn = { ...last, status: 'interrupted', statusEvidence: 'stale_task_started', completedAt: entry.lastActivityAt };
+    entry.turns.set(ended.id, ended); entry.latest = ended;
   }
   fresh(): LifecycleEntry { return { offset: 0, buffer: '', decoder: new StringDecoder('utf8'), turns: new Map(), messages: [], currentTurnId: null, latest: null, cwd: '' }; }
   async update(file: string, entry: LifecycleEntry): Promise<void> {
     let handle: fs.FileHandle | undefined;
     try {
-      const size = (await fs.stat(file)).size;
+      const info = await fs.stat(file);
+      const size = info.size;
+      // A log that was appended (any record, even a heartbeat) is a turn that may still be running.
+      entry.lastActivityAt = info.mtimeMs;
       if (size < entry.offset) Object.assign(entry, this.fresh());
       if (size === entry.offset) return;
       handle = await fs.open(file, 'r');
@@ -57,6 +80,16 @@ class CodexLifecycle {
     // A record's time is ISO text (or a number); anything else is no time.
     const type = get(record, 'type'), stamped = get(record, 'timestamp'), timestamp = timeOf(stamped);
     const payload = bag(get(record, 'payload')) || {};
+    // A turn settled as stale is live again if its own log keeps going (a Mac slept past the
+    // threshold while the turn was still running): its next progress record revives it. Settings
+    // and context records do not — those are written to an idle thread too.
+    if (type === 'event_msg' && entry.latest?.statusEvidence === 'stale_task_started') {
+      const id = payload.turn_id ? String(payload.turn_id) : '';
+      if (id && id === entry.latest.id && !['task_complete', 'turn_aborted'].includes(String(payload.type))) {
+        const live: LifecycleTurn = { ...entry.latest, status: 'running', statusEvidence: 'task_started', completedAt: null };
+        entry.turns.set(live.id, live); entry.latest = live;
+      }
+    }
     // A conversation moved to another project keeps its first folder in thread/list;
     // each turn records the folder it really ran in.
     if (type === 'turn_context' && typeof payload.cwd === 'string') entry.cwd = payload.cwd;
