@@ -1114,9 +1114,17 @@ test('about once a minute the warm read checks the profile against the desktop, 
   assert.deepEqual(desktop.staleControls(), ['send']);
   assert.equal(warned.length, 1);
   assert.match(must(warned[0]), /Claude 桌面版的界面和 src\/server\/native\/profiles\/claude\.json 对不上了：send/);
-  desktop.checked({ ok: true, checked: true, drift: ['send'], differ: ['stop'] });
-  assert.deepEqual(desktop.staleControls(), ['send'], 'a control named for the first time waits for the next check');
-  assert.equal(warned.length, 1);
+  // Controls whose ways found different things on the page that was read: that depends on the page
+  // (a pane the person opened, a card the desktop shows), so it is not shown with the status. Two
+  // checks in a row saying so are logged once, with what each way found.
+  const apart = { ok: true, checked: true, drift: ['send'], differ: ['transcript'], differAt: { transcript: [{ by: 'name', count: 1 }, { by: 'place', count: 1 }] } };
+  desktop.checked(apart);
+  assert.deepEqual(desktop.staleControls(), ['send']);
+  assert.equal(warned.length, 1, 'named once: not logged yet');
+  desktop.checked(apart); desktop.checked(apart);
+  assert.deepEqual(desktop.staleControls(), ['send'], 'never shown to the person');
+  assert.equal(warned.length, 2);
+  assert.match(must(warned.pop()), /transcript 的几种找法找到的不是同一个控件.*"by":"place"/);
   // A read that did not check (the page was not built) says nothing either way.
   desktop.checked({ ok: true, ready: false });
   desktop.checked({ ok: false, code: 'crashed' });

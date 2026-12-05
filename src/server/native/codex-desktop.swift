@@ -7,6 +7,10 @@
 //                                          project menu first, ":none" works outside every project,
 //                                          "-" keeps what the page has picked)
 //   codex-desktop settings <title>        (changes a chat's model and effort in the desktop, sends nothing)
+//   codex-desktop stop <title>            (presses the chat's own Stop while its turn runs)
+//   codex-desktop resume <title>          (presses the chat's own Resume: after a stopped turn the desktop
+//                                          holds the chat's queue until the person lets it go on)
+//                                         (both for a desktop whose windows have no router to ask: codex-desktop.ts)
 //   codex-desktop new-shown               (what the New chat page's model button shows now, e.g.
 //                                          "GPT-6.1 Sol Medium": a new chat runs with it; nothing is picked)
 //   codex-desktop check / probe           (the shared driver's: src/server/native/ax-driver.swift)
@@ -321,6 +325,51 @@ case "settings":
     if previous != title { back() }
     out(["ok": true, "changed": changed, "shown": shown])
   } catch let stop as Stop { if previous != title { back() }; fail(stop.code, stop.message) } catch { back(); fail("failed", "\(error)") }
+case "stop", "resume":
+  let title = args.count > 1 ? args[1] : ""
+  guard !title.isEmpty else { fail("usage", "缺少会话标题") }
+  func leave() { if previous != title { back() } }
+  guard show(title) else { back(); fail("not_found", "没能在 Codex 桌面版的侧栏里找到这个聊天") }
+  // The composer's main button is Stop while a turn runs, Resume while the chat's queue is held
+  // after a stopped turn, the voice button otherwise, and Send once the box holds text: same
+  // place, same classes, so only its name tells which.
+  func slot() -> AXUIElement? { find(setting("sendSlot")) }
+  // Pressed, and done once that place shows another button.
+  func pressed(_ button: AXUIElement) -> Bool {
+    let was = name(button)
+    guard act(button, kAXPressAction as String) == .success, !heldBack() else { return false }
+    for _ in 0..<16 { wait(); if current() != title { return false }; if let now = slot(), name(now) != was { return true } }
+    return false
+  }
+  if args.first == "resume" {
+    // (The page of a chat just brought up draws its queue a moment after its title.)
+    var resume: AXUIElement?
+    for _ in 0..<12 { resume = find("resume"); if resume != nil || find("stop") != nil { break }; wait() }
+    // Running already: the desktop took the queue up by itself.
+    if resume == nil, find("stop") != nil { leave(); out(["ok": true, "running": true, "restored": previous]) }
+    guard let resume else { leave(); fail("not_paused", "Codex 桌面版里这个聊天没有显示可以继续的排队消息") }
+    let went = pressed(resume)
+    leave()
+    went ? out(["ok": true, "restored": previous]) : fail("not_resumed", "按了继续，但 Codex 桌面版没有开始处理排队的消息")
+  }
+  // Stop by its name; on a desktop shown in another language (neither Send nor Stop is there by
+  // the profile's words), the button in that place while the box is empty. The caller asks only
+  // while the record says the turn is running.
+  func stopButton() -> AXUIElement? {
+    if let named = find("stop") { return named }
+    guard !spoken("send"), !spoken("stop"), !spoken("resume"), let box = find("composer"), !holdsText(box) else { return nil }
+    return slot()
+  }
+  var stop: AXUIElement?
+  for _ in 0..<8 { stop = stopButton(); if stop != nil || find("send") != nil { break }; wait() }
+  guard let stop else {
+    leave()
+    if find("send") != nil { fail("draft", "这个聊天的输入框里有还没发出的内容，Codex 桌面版这时把停止按钮换成了发送") }
+    fail("not_running", "这个聊天在 Codex 桌面版里没有在运行")
+  }
+  let went = pressed(stop)
+  leave()
+  went ? out(["ok": true, "restored": previous]) : fail("not_stopped", "按了停止，但 Codex 桌面版还在运行")
 default:
   fail("usage", "未知命令")
 }

@@ -357,7 +357,11 @@ func sole(_ e: AXUIElement, _ depth: Int = 0) -> Bool {
 //   ways     for a locator with several ways, how many each finds, in the profile's order
 //   differ   the locators whose ways found different controls. On a desktop in the language the
 //            names were written in every way should find the same one: that is how a way that does
-//            not go by the name is checked.
+//            not go by the name is checked. Different means that what one way finds is none of
+//            what another finds: a name the page shows twice (two panes with a conversation each)
+//            and a place that picks one of the two agree. A difference belongs to the page it was
+//            read on (a pane the person opened, a card the desktop is showing), so it is for whoever
+//            keeps the profile (`waysFound` says what each way found) and is not shown to the person.
 //   drift    the locators that a way going by a mark of the page (a class, a declared shortcut)
 //            no longer finds, though a later way (the name, a place) still does: the desktop has
 //            changed under the profile. In the language the names were written in everything
@@ -379,8 +383,9 @@ func profileCheck() -> (found: [String: Int], ways: [String: [Int]], differ: [St
     }
     guard each.count > 1 else { continue }
     ways[key] = each.map { $0.count }
-    let firsts = each.compactMap { $0.first }
-    if let one = firsts.first, firsts.contains(where: { !CFEqual($0, one) }) { differ.append(key) }
+    let hits = each.filter { !$0.isEmpty }
+    let apart = hits.indices.contains { a in hits.indices.contains { b in a < b && !hits[a].contains { one in hits[b].contains { CFEqual($0, one) } } } }
+    if apart { differ.append(key) }
     if let at, at > 0, let hit = each[at].first {
       let lost = list[..<at].contains { way in
         guard way.kind == "mark", way.role.map({ $0 == role(hit) }) ?? true, way.roles.isEmpty || way.roles.contains(role(hit)) else { return false }
@@ -391,6 +396,36 @@ func profileCheck() -> (found: [String: Int], ways: [String: [Int]], differ: [St
     }
   }
   return (found, ways, differ, drift, several)
+}
+// For the locators a check said differ: what each of their ways found first (its role, name and
+// classes, and the nearest boxes around it that have a name or a class), for the server's log.
+func waysFound(_ keys: [String]) -> [String: Any] {
+  func facts(_ e: AXUIElement) -> [String: Any] {
+    var out: [String: Any] = ["role": role(e)]
+    if let sub = attr(e, "AXSubrole") as? String, !sub.isEmpty { out["subrole"] = sub }
+    if !name(e).isEmpty { out["name"] = String(name(e).prefix(40)) }
+    if !classes(e).isEmpty { out["class"] = Array(classes(e).prefix(4)) }
+    return out
+  }
+  var report: [String: Any] = [:]
+  for key in keys {
+    report[key] = (locators[key] ?? []).map { way -> [String: Any] in
+      let hits = matches(way)
+      var found: [String: Any] = ["by": way.kind, "count": hits.count]
+      guard let hit = hits.first else { return found }
+      var boxes: [[String: Any]] = [], at: AXUIElement = hit
+      for _ in 0..<12 where boxes.count < 4 {
+        guard let up = attr(at, "AXParent"), CFGetTypeID(up) == AXUIElementGetTypeID() else { break }
+        at = up as! AXUIElement
+        let box = facts(at)
+        if box.count > 1 { boxes.append(box) }
+        if role(at) == "AXWebArea" { break }
+      }
+      found["first"] = facts(hit); found["in"] = boxes
+      return found
+    }
+  }
+  return report
 }
 // A menu's button says what it shows after what it is: "Model: Opus 5.5", "Folder: ~/work". A page
 // in Chinese or Japanese writes the colon full width, with no space after it.
@@ -465,10 +500,12 @@ do {
 // stale page was tried: it throws the tree away at once, and with the window behind another app
 // or on another Space it stayed empty for as long as it was watched, 13 seconds and more.)
 // `warm check` also says whether the profile still matches the page it read (profileCheck): the
-// server asks that once a minute, and tells the person when a control has lost its mark.
+// server asks that once a minute, tells the person when a control has lost its mark, and logs the
+// controls whose ways found different things on that page, with what each found.
 if args.first == "warm" {
   var answer: [String: Any] = ["ok": true, "ready": ready]
   if args.contains("check"), ready { let state = profileCheck(); answer["checked"] = true; answer["drift"] = state.drift; answer["differ"] = state.differ }
+  if let differ = answer["differ"] as? [String], !differ.isEmpty { answer["differAt"] = waysFound(differ) }
   answer["elements"] = known.count
   out(answer)
 }

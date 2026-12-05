@@ -95,6 +95,11 @@
         "prefix": "Stop"
       }
     ],
+    "resume": {
+      "role": "AXButton",
+      "name": "Resume",
+      "inside": "composerBody"
+    },
     "newChat": [
       {
         "role": "AXButton",

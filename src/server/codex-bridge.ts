@@ -16,7 +16,7 @@ import { withAttachments } from './core/attachments.js';
 import { characterReferences, promptStarts } from '../shared/turn-match.js';
 import * as codexDesktop from './codex-desktop.js';
 import type { CodexDesktopIpc, CodexInput, DesktopRequest, DesktopTurn, Watcher, ThreadSettings } from './codex-desktop.js';
-import { DesktopAutomation, throughFullscreen, FULLSCREEN_EVERY_MS, FULLSCREEN_HOLD_MS, type DesktopFlags } from './core/desktop-automation.js';
+import { DesktopAutomation, throughFullscreen, FULLSCREEN_EVERY_MS, FULLSCREEN_HOLD_MS, type DesktopFlags, type HelperResult } from './core/desktop-automation.js';
 import { CodexProjects } from './services/codex-projects.js';
 import { openLink } from './services/desktop-places.js';
 import { linesOf } from './services/jsonl-tail.js';
@@ -111,6 +111,8 @@ const itemOf = (value: unknown): EngineItem | null => isBag(value) ? { ...value,
 class CodexRun extends EngineEvents {
   /** The message's place in the thread's queue, until the desktop takes it. */
   queuedId: unknown;
+  /** Why the console could not let a held queue go on (resumeHeld), for the notice that the message waits. */
+  held?: string;
 }
 
 type Reply = (message: unknown) => void;
@@ -625,6 +627,11 @@ class CodexBridge extends EventEmitter {
   //    is asked to take it (codex://threads/wake/<id>, opened in the background: the desktop's
   //    app-server resumes the thread and runs what is queued, without showing its window);
   //  - a message for the running turn goes to the desktop window that owns it (thread-follower IPC).
+  // The desktop's windows kept a router for that IPC until build 26.1120, which has none: nothing
+  // listens on its socket any more. What only the router could do is then done in the desktop's own
+  // window instead (inWindow): a running turn is stopped with the chat's Stop button, and a queue
+  // the desktop holds after a stopped turn goes on with the chat's Resume. A message for a running
+  // turn waits in the queue, and a reply shows once the record has it whole.
   // The desktop's model and effort follow the chat; a different pick in the console is made in the
   // desktop first (pickInDesktop), and when it cannot be made nothing is sent.
 
@@ -821,6 +828,9 @@ class CodexBridge extends EventEmitter {
       emitter.queuedId = get(queued, 'result', 'queuedSubmission', 'id');
       await this.wake(threadId);
       this.follow(threadId, { prompt, known, emitter, paused });
+      // No window started the turn (above), so the desktop holds what was just queued: its own
+      // Resume lets the queue go on.
+      if (paused) void this.resumeHeld(threadId, emitter);
     })().catch((err: unknown) => {
       const error = err instanceof Error ? err : new Error(String(err));
       emitter.emit('error', Object.assign(error, { terminal: Boolean(errorField(error, 'terminal') ?? !errorField(error, 'transport')) }));
@@ -889,6 +899,23 @@ class CodexBridge extends EventEmitter {
     const rows = list(get(await this.send('thread/list', { limit: 100 }).catch(() => null), 'result', 'data'));
     return rows.some(row => get(row, 'id') !== threadId && !get(row, 'parentThreadId') && this.titleOf(row) === title);
   }
+  // What the router did for a chat, done in the desktop's window where there is no router to ask
+  // (codex-desktop.swift): the chat is brought up by its name in the sidebar, its own button
+  // pressed, and the window goes back to the chat the person had. Not with two chats of that name:
+  // the button pressed could be the other one's.
+  async inWindow(command: 'stop' | 'resume', threadId: string): Promise<HelperResult> {
+    const state = await this.ui.check();
+    if (!state.available) return { ok: false, error: state.reason || 'Codex 桌面版的窗口现在操作不了', ...(state.code ? { code: state.code } : {}) };
+    const title = this.titleOf(await this.readThread(threadId));
+    if (await this.sharesName(threadId, title)) return { ok: false, code: 'same_name', error: `Codex 桌面版里有不止一个叫「${title}」的聊天，没法确定是哪一个` };
+    return throughFullscreen(() => this.ui.run([command, title], { timeout: 30000 }), this.held());
+  }
+  // Lets the queue the desktop holds after a stopped turn go on. When it cannot, the notice that
+  // the message waits says why (follow).
+  async resumeHeld(threadId: string, emitter: CodexRun): Promise<void> {
+    const result = await this.inWindow('resume', threadId).catch((err: unknown): HelperResult => ({ ok: false, error: messageOf(err) }));
+    if (!result.ok) emitter.held = result.error || '没能在 Codex 桌面版里让排队的消息继续';
+  }
   // Asks the desktop to run what the thread has queued. `open -g` keeps it in the background;
   // a desktop that is not running starts just to do this.
   wake(threadId: string): Promise<void> {
@@ -918,7 +945,8 @@ class CodexBridge extends EventEmitter {
         if (!turn) {
           if (!warned && Date.now() - started > 20000) {
             warned = true;
-            emitter.emit('warning', { message: paused ? '消息已排进 Codex 桌面版的队列，但上一轮是被停止的，桌面版会先暂停它：在桌面版里打开这个会话把它发出去，或在这里停止撤回' : '消息已排进 Codex 桌面版的队列，正在等桌面版接手', retrying: true });
+            const waits = '消息已排进 Codex 桌面版的队列，但上一轮是被停止的，桌面版会先暂停它：在桌面版里打开这个会话把它发出去，或在这里停止撤回';
+            emitter.emit('warning', { message: !paused ? '消息已排进 Codex 桌面版的队列，正在等桌面版接手' : emitter.held ? `${waits}（工作台没能替你让它继续：${emitter.held}）` : waits, retrying: true });
           }
           return;
         }
@@ -1109,7 +1137,8 @@ class CodexBridge extends EventEmitter {
   }
 
   // Stops the turn in the desktop (its own Stop); a message still waiting in the queue is taken
-  // back instead. The record then says how the turn ended.
+  // back instead. The record then says how the turn ended. The window that owns the thread is asked
+  // over the router; where no router or no owner answers, the chat's Stop button is pressed.
   async interruptTurn(threadId: string, emitter?: EngineEmitter | null): Promise<{ pending?: boolean }> {
     const queuedId = get(emitter, 'queuedId');
     if (queuedId && !emitter?.turnId) {
@@ -1118,8 +1147,12 @@ class CodexBridge extends EventEmitter {
       return {};
     }
     if (!emitter?.turnId) throw new Error('桌面版还没开始这一轮，请稍后重试或在桌面端停止');
-    try { await this.desktop.interrupt({ threadId, turnId: emitter.turnId }); }
-    catch (err) { throw Object.assign(new Error(`没能让 Codex 桌面版停下（${messageOf(err)}），请在桌面端停止`), { status: 409 }); }
+    const refuse = (why: string): never => { throw Object.assign(new Error(`没能让 Codex 桌面版停下（${why}），请在桌面端停止`), { status: 409 }); };
+    try { await this.desktop.interrupt({ threadId, turnId: emitter.turnId }); return { pending: true }; }
+    catch (err) { if (!codexDesktop.unreached(err)) refuse(messageOf(err)); }
+    const pressed = await this.inWindow('stop', threadId);
+    // (Not running there any more: the turn ended by itself meanwhile, and the record says how.)
+    if (!pressed.ok && pressed.code !== 'not_running') refuse(pressed.error || '没能按下它的停止按钮');
     return { pending: true };
   }
 }

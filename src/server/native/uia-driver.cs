@@ -740,8 +740,10 @@ namespace Frontdesk.Driver
                 }
                 if (each.Count < 2) continue;
                 waysOut[key] = each.Select(h => (object)h.Count).ToList();
-                List<Node> firsts = each.Where(h => h.Count > 0).Select(h => h[0]).ToList();
-                if (firsts.Count > 1 && firsts.Any(f => f != firsts[0])) differ.Add(key);
+                // (Different: what one way finds is none of what another finds. See ax-driver.swift.)
+                List<List<Node>> hits = each.Where(h => h.Count > 0).ToList();
+                bool apart = Enumerable.Range(0, hits.Count).Any(a => Enumerable.Range(a + 1, hits.Count - a - 1).Any(b => !hits[a].Any(one => hits[b].Any(other => other == one))));
+                if (apart) differ.Add(key);
                 if (at > 0)
                 {
                     Node hit = each[at][0];

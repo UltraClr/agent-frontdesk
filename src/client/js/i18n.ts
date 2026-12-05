@@ -300,7 +300,7 @@ const EN: Record<string, string> = {
   '刷新会话': 'Refresh chats', '正在读取会话…': 'Loading chats…', '没有匹配的聊天': 'No chats found', '还没有聊天，从新建聊天开始': 'No chats yet. Start a new one.',
   '长对话只从桌面版读到了 {read} / {total} 条消息': 'Only {read} of {total} messages could be read from the desktop app for this long chat', '模式': 'Mode', '{name} 的模式': '{name} mode', '{name} 模式还没有接入': "{name} mode isn't connected yet", '还没有聊天': 'No chats yet', '未命名聊天': 'Untitled', '草稿': 'Draft', '收起': 'Show less', '显示更多': 'Show more', '正在运行': 'Running', '需要查看': 'Needs attention',
   '关闭会话列表': 'Close sidebar', '关闭侧栏': 'Close sidebar', '切换会话列表': 'Toggle sidebar', '拖动调整会话列表宽度，双击恢复默认': 'Drag to resize. Double-click to reset.',
-  '引擎已就绪': 'Connected', '已通过 CLI 连接': 'Connected through the CLI', '桌面版界面有改动': 'Desktop app changed', '{n} 个控件的认法要更新：{keys}': '{n} controls need a new locator: {keys}', '上次在后台操作后，窗口没有回到原位': "After the last action from behind, the window didn't go back where it was", '仅可查看历史': 'Read-only', '引擎未连接': 'Not connected', '正在连接': 'Connecting…', '同步中': 'Syncing',
+  '引擎已就绪': 'Connected', '已通过 CLI 连接': 'Connected through the CLI', '桌面版更新过界面': 'Desktop app was updated', '工作台要更新才能继续认出 {keys}；桌面版用英文界面时不受影响': 'Frontdesk needs an update to keep recognizing {keys}. Nothing changes while the desktop app is in English.', '上次在后台操作后，窗口没有回到原位': "After the last action from behind, the window didn't go back where it was", '仅可查看历史': 'Read-only', '引擎未连接': 'Not connected', '正在连接': 'Connecting…', '同步中': 'Syncing',
   '我的': 'Profile', '我的头像': 'Your avatar', '设置': 'Settings',
   // sending on Windows takes the focus for a moment (said once at the first send; Settings shows it again)
   '在 Windows 上代发消息时会短暂拿走焦点…': 'Sending on Windows takes the focus for a moment…',
@@ -580,6 +580,10 @@ const REPORTS: Record<string, string> = {
   // Codex
   '未发现 Codex，请设置 CODEX_BIN': 'Codex not found. Set CODEX_BIN.', '引擎没有返回额度窗口': "The AI didn't report any limits",
   'Codex 桌面版没有确认收到这条消息，请在桌面端看一下是否已插入': "Codex didn't confirm your message. Check the desktop app to see whether it went in.",
+  '这个聊天的输入框里有还没发出的内容，Codex 桌面版这时把停止按钮换成了发送': "This chat's composer holds an unsent draft, so Codex's desktop app shows Send where Stop would be",
+  '这个聊天在 Codex 桌面版里没有在运行': "This chat isn't running in Codex's desktop app", '按了停止，但 Codex 桌面版还在运行': 'Pressed Stop, but Codex is still running on desktop', '没能按下它的停止按钮': "Couldn't press its Stop button",
+  'Codex 桌面版里这个聊天没有显示可以继续的排队消息': "Codex's desktop app shows no held message to resume in this chat", '按了继续，但 Codex 桌面版没有开始处理排队的消息': "Pressed Resume, but Codex's desktop app didn't start on the queued message",
+  '没能在 Codex 桌面版里让排队的消息继续': "Couldn't resume the queue in Codex's desktop app", 'Codex 桌面版的窗口现在操作不了': "Codex's desktop window can't be worked right now",
   'Codex 桌面版没有响应': "Codex's desktop app isn't responding", '连不上 Codex 桌面版': "Can't reach Codex's desktop app", 'Codex 桌面版断开了连接': "Codex's desktop app disconnected", 'Codex 桌面版拒绝了连接': "Codex's desktop app refused the connection",
   // Antigravity
   '未发现 agentapi，请确认已安装 Antigravity 或设置 AGENTAPI_BIN': 'agentapi not found. Install Antigravity or set AGENTAPI_BIN.', '未找到正在运行的 Antigravity。请打开 Antigravity 桌面端后重试。': "Antigravity isn't running. Open the desktop app and try again.",
@@ -762,6 +766,8 @@ const REPORT_PATTERNS: Array<[RegExp, (match: RegExpExecArray) => string]> = [
   [/^要换模型或推理强度得在 Codex 桌面版里换，但(.*)，没有发送$/, match => `The model or effort has to be changed in Codex's desktop app, but ${english(match[1])}. Nothing was sent.`],
   [/^没能在 Codex 桌面版里换模型或推理强度（(.*)），没有发送$/, match => `Couldn't change the model or effort in Codex's desktop app (${english(match[1])}). Nothing was sent.`],
   [/^没能让 Codex 桌面版开始这一轮（(.*)），没有发送$/, match => `Couldn't get Codex's desktop app to start this turn (${english(match[1])}). Nothing was sent.`],
+  [/^Codex 桌面版里有不止一个叫「(.*)」的聊天，没法确定是哪一个$/, match => `Codex's desktop app has more than one chat named "${match[1]}", so the console can't tell which one is meant`],
+  [/^(消息已排进 Codex 桌面版的队列，但上一轮是被停止的.*撤回)（工作台没能替你让它继续：(.*)）$/, match => `${english(match[1])} (The console couldn't resume it for you: ${english(match[2])}.)`],
   [/^没能让 Codex 桌面版停下（(.*)），请在桌面端停止$/, match => `Couldn't stop Codex's desktop app (${english(match[1])}). Stop it on desktop.`],
   [/^(.+)，没有发送$/, match => `${english(match[1])}. Nothing was sent.`],
   [/^(.+?)没有在运行$/, match => { const app = match[1] ?? ''; return /\s*桌面版$/.test(app) ? `${owner(app)} desktop app isn't running` : `${app} is not running`; }],

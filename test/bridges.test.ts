@@ -266,17 +266,35 @@ test('Codex: after a stopped turn, the window that owns the chat starts the next
   const failed: unknown = await settle(bridge.startTurn({ threadId: 'th', prompt: 'again' })).catch((err: unknown) => err);
   assert.match(String(errorField(failed, 'message')), /^没能让 Codex 桌面版开始这一轮（Conversation is not being streamed），没有发送$/); assert.equal(errorField(failed, 'terminal'), true);
   assert.ok(!calls.some(([method]) => method === 'thread/queue/add'));
-  // No window has the chat: queued and woken as usual.
+  // No window has the chat (or the desktop has no router at all): queued and woken as usual, and
+  // the queue the desktop holds after the stop goes on with the chat's own Resume, in its window.
   answer = Object.assign(new Error('no-client-found'), { code: 'no-client-found' });
+  const pressed: unknown[] = [];
+  const ui = bridge.ui = fake<DesktopAutomation>({ check: async () => ({ available: true }), run: async args => { pressed.push(args); return { ok: true }; } });
   const queued = bridge.startTurn({ threadId: 'th', prompt: 'later' });
   await new Promise(resolve => setTimeout(resolve, 20)); queued.emit('interrupt');
-  assert.deepEqual(calls.map(([method]) => method).filter(method => method !== 'thread/read'), ['thread/queue/add', 'wake']);
+  assert.deepEqual(calls.map(([method]) => method).filter(method => method !== 'thread/read' && method !== 'thread/list'), ['thread/queue/add', 'wake']);
+  assert.deepEqual(pressed, [['resume', 'Plan the trip']]); assert.equal(queued.held, undefined);
+  // Resume could not be pressed: the notice that the message waits says why.
+  bridge.followMs = 5;
+  ui.run = async () => ({ ok: false, code: 'not_paused', error: 'Codex 桌面版里这个聊天没有显示可以继续的排队消息' });
+  const waiting = bridge.startTurn({ threadId: 'th', prompt: 'still later' });
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(waiting.held, 'Codex 桌面版里这个聊天没有显示可以继续的排队消息'); waiting.emit('interrupt');
+  // The same with ECONNREFUSED: a desktop build whose windows keep no router.
+  pressed.length = 0; ui.run = async args => { pressed.push(args); return { ok: true }; };
+  answer = Object.assign(new Error('连不上 Codex 桌面版'), { code: 'ECONNREFUSED' });
+  const routerless = bridge.startTurn({ threadId: 'th', prompt: 'no router' });
+  await new Promise(resolve => setTimeout(resolve, 20)); routerless.emit('interrupt');
+  assert.deepEqual(pressed, [['resume', 'Plan the trip']]);
+  calls.length = 0; pressed.length = 0;
   // A chat whose last turn ended normally is queued, and the owner is not asked to start one.
   calls.length = 0; started.length = 0; answer = null;
   thread.turns = [{ id: 't1', status: 'completed', completedAt: 2, items: [] }];
   const normal = bridge.startTurn({ threadId: 'th', prompt: 'next' });
   await new Promise(resolve => setTimeout(resolve, 20)); normal.emit('interrupt');
   assert.deepEqual(started, []); assert.deepEqual(calls.map(([method]) => method).filter(method => method !== 'thread/read'), ['thread/queue/add', 'wake']);
+  assert.deepEqual(pressed, [], 'nothing is held after a turn that ended by itself');
 });
 
 test('Codex: stopping takes back a message the desktop has not started, and stops a running turn through the desktop', async () => {
@@ -292,6 +310,38 @@ test('Codex: stopping takes back a message the desktop has not started, and stop
   assert.deepEqual(asked, [{ threadId: 'th', turnId: 't2' }]);
   bridge.desktop = fake<CodexDesktopIpc>({ interrupt: async () => { throw new Error('no-client-found'); } });
   await assert.rejects(bridge.interruptTurn('th', running), err => errorField(err, 'status') === 409 && /请在桌面端停止$/.test(String(errorField(err, 'message'))));
+});
+
+test('Codex: with no router to ask (a desktop build without one, or no window on the chat), a running turn is stopped with the chat\'s own Stop button', async () => {
+  const { bridge, thread } = fakeCodex();
+  const running = new CodexRun(); running.turnId = 't2';
+  bridge.desktop = fake<CodexDesktopIpc>({ interrupt: async () => { throw Object.assign(new Error('连不上 Codex 桌面版'), { code: 'ECONNREFUSED' }); } });
+  const pressed: unknown[] = [];
+  let result: { ok: boolean; code?: string; error?: string } = { ok: true };
+  const ui = bridge.ui = fake<DesktopAutomation>({ check: async () => ({ available: true }), run: async args => { pressed.push(args); return result; } });
+  let rows: unknown[] = [thread];
+  const send = bridge.send; bridge.send = async (method, params) => (method === 'thread/list' ? { result: { data: rows } } : send(method, params));
+  // The record says how it ended, so the stop is only pending here.
+  assert.deepEqual(await bridge.interruptTurn('th', running), { pending: true });
+  assert.deepEqual(pressed, [['stop', 'Plan the trip']]);
+  // The turn ended by itself meanwhile: nothing to stop, and the record says so.
+  result = { ok: false, code: 'not_running', error: '这个聊天在 Codex 桌面版里没有在运行' };
+  assert.deepEqual(await bridge.interruptTurn('th', running), { pending: true });
+  // The button could not be pressed: the page says why, and where to stop it.
+  result = { ok: false, code: 'not_stopped', error: '按了停止，但 Codex 桌面版还在运行' };
+  await assert.rejects(bridge.interruptTurn('th', running), err => errorField(err, 'status') === 409 && String(errorField(err, 'message')) === '没能让 Codex 桌面版停下（按了停止，但 Codex 桌面版还在运行），请在桌面端停止');
+  // Two chats of that name: the button pressed could be the other one's, so none is.
+  pressed.length = 0; rows = [thread, { id: 'other', name: 'Plan the trip' }];
+  await assert.rejects(bridge.interruptTurn('th', running), err => /有不止一个叫「Plan the trip」的聊天，没法确定是哪一个），请在桌面端停止$/.test(String(errorField(err, 'message'))));
+  assert.deepEqual(pressed, []);
+  // The window cannot be worked (no permission, the app not running): said as it is.
+  rows = [thread]; ui.check = async () => ({ available: false, reason: 'Codex 桌面版没有在运行' });
+  await assert.rejects(bridge.interruptTurn('th', running), err => String(errorField(err, 'message')) === '没能让 Codex 桌面版停下（Codex 桌面版没有在运行），请在桌面端停止');
+  // An owner that answers with an error of its own is not gone round: its Stop is not pressed.
+  ui.check = async () => ({ available: true });
+  bridge.desktop = fake<CodexDesktopIpc>({ interrupt: async () => { throw new Error('Conversation is not being streamed'); } });
+  await assert.rejects(bridge.interruptTurn('th', running), err => /（Conversation is not being streamed），请在桌面端停止$/.test(String(errorField(err, 'message'))));
+  assert.deepEqual(pressed, []);
 });
 
 test('Codex: a new chat is started on the desktop\'s New chat page, in the project the console picked', async () => {

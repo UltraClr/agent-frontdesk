@@ -184,7 +184,7 @@ Whether a card appears depends only on whether you send an `approval` event; `ca
 
 **Path**: `POST …/interrupt` → `RunService.interrupt` → your `interrupt(id, emitter)`. Returning `{ pending: true }` means "I asked the desktop app to stop; I will report the final state from the native record"; otherwise RunService marks it stopped at once.
 
-**How the two do it**: In Claude's Code mode the helper presses the desktop's Stop and the session record determines the final state. In Claude chat mode the helper verifies the conversation ID on the desktop page, presses Stop, and waits for the button to disappear. Codex uses IPC `thread-follower-interrupt-turn` (with `expectedTurnId`), and withdraws messages still waiting in the desktop's queue with `thread/queue/delete`.
+**How the two do it**: In Claude's Code mode the helper presses the desktop's Stop and the session record determines the final state. In Claude chat mode the helper verifies the conversation ID on the desktop page, presses Stop, and waits for the button to disappear. Codex uses IPC `thread-follower-interrupt-turn` (with `expectedTurnId`), and withdraws messages still waiting in the desktop's queue with `thread/queue/delete`; where no router or no owning window answers (a desktop build without the router), its helper brings the chat up by name and presses its Stop (`codex-desktop stop <title>`), refusing when two chats share the name.
 
 ## 12. Steer, queue, Send now
 

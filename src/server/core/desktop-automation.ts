@@ -21,8 +21,11 @@
 // (the driver falls back to them) and breaks it in every other, so nobody testing in English would
 // notice: about once a minute the warm read also asks the helper which controls have lost their
 // mark (`warm check`), and what it says twice in a row is logged and shown with the engine's
-// status (staleControls). A command that held something back says so in its answer (`ambiguous`,
-// `unconfirmed`): that is logged as well.
+// status (staleControls). The same check names the controls whose ways found different things on
+// the page it read: that depends on the page (a pane the person opened, a card the desktop shows),
+// so it is logged with what each way found, for whoever keeps the profile, and not shown to the
+// person. A command that held something back says so in its answer (`ambiguous`, `unconfirmed`):
+// that is logged as well.
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -215,6 +218,8 @@ class DesktopAutomation {
   // Whether a check of the profile's controls has answered at all: a status that has never checked
   // says nothing about them, which is not the same as saying they all match.
   controlsChecked = false;
+  // The locators whose ways found different controls (how many checks in a row), and the ones logged.
+  apart = new Map<string, number>(); differing: string[] = [];
   // engine: the flow and profile name ('claude' → claude-desktop.swift + profiles/claude.json);
   // label: how the person knows the app ("Claude 桌面版").
   constructor({ engine, label, cacheDir = helperCacheDir(), platform = process.platform, runner = run, compile = defaultCompile, parkMs = 45_000, warmEveryMs = 10_000 }: AutomationOptions) {
@@ -406,15 +411,24 @@ class DesktopAutomation {
     if (idle) beat(); // the first sign of use starts the tree building before the first command needs it
   }
   // What a `warm check` said: `drift` (controls a mark of the page no longer finds, though their
-  // name or place still does) and `differ` (controls whose ways found different things). A read
-  // that did not check (the page was not built yet) says nothing either way.
+  // name or place still does: the desktop has changed under the profile, which the person is told)
+  // and `differ` (controls whose ways found different things on this page: logged with what each
+  // found, `differAt`). A read that did not check (the page was not built yet) says nothing either way.
   checked(result: HelperResult): void {
     if (!result.ok || result['checked'] !== true) return;
     this.controlsChecked = true;
-    const named = new Set([...list(result['drift']), ...list(result['differ'])].map(String));
-    for (const key of [...this.suspects.keys()]) if (!named.has(key)) this.suspects.delete(key);
-    for (const key of named) this.suspects.set(key, (this.suspects.get(key) ?? 0) + 1);
-    const stale = [...this.suspects].filter(([, seen]) => seen >= CHECKS_TO_REPORT).map(([key]) => key).sort();
+    // The ones named by this many checks in a row.
+    const held = (seen: Map<string, number>, named: Set<string>): string[] => {
+      for (const key of [...seen.keys()]) if (!named.has(key)) seen.delete(key);
+      for (const key of named) seen.set(key, (seen.get(key) ?? 0) + 1);
+      return [...seen].filter(([, times]) => times >= CHECKS_TO_REPORT).map(([key]) => key).sort();
+    };
+    const differing = held(this.apart, new Set(list(result['differ']).map(String)));
+    if (differing.join() !== this.differing.join()) {
+      this.differing = differing;
+      if (differing.length) console.warn(`[ax ${this.engine}] ${this.label}现在这个页面上，${differing.join('、')} 的几种找法找到的不是同一个控件（src/server/native/profiles/${this.engine}.json；各找到了什么：${JSON.stringify(result['differAt'] ?? {})}）`);
+    }
+    const stale = held(this.suspects, new Set(list(result['drift']).map(String)));
     if (stale.join() === this.stale.join()) return;
     this.stale = stale;
     console.warn(stale.length
