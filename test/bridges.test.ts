@@ -655,7 +655,8 @@ test('Antigravity resolves the session model alias used by the coordinator befor
   ], { t });
   const { session } = await bridge.coordinationHistory('c1');
   const model = session.metadata.desktop?.model;
-  assert.equal(model, 'flash-high');
+  // The history's old alias is resolved once, here, to a planner id from today's catalog.
+  assert.equal(model, 'MODEL_A');
   await bridge.sendUserMessage(session.id, 'delegated follow-up', { model });
   assert.deepEqual(dig(calls.find(call => call.method === 'SendUserCascadeMessage')?.body, 'cascadeConfig'), {
     plannerConfig: { requestedModel: { model: 'MODEL_A' } },
@@ -689,6 +690,32 @@ test('Antigravity resolves a history alias written without the provider prefix o
     plannerConfig: { requestedModel: { model: 'MODEL_PLACEHOLDER_M352' } },
   });
   await assert.rejects(bridge.sendUserMessage('c1', 'no', { model: 'gemini-4-neon-max' }), /没有提供这个模型/);
+});
+
+test('Antigravity normalizes the send model when it reads a history, so later sends never re-resolve a shifting alias', async t => {
+  const { bridge, calls } = antigravityFixture([
+    agyStep('USER_INPUT', 'DONE', { userInput: { userResponse: 'original question' } }),
+    agyStep('PLANNER_RESPONSE', 'DONE', { plannerResponse: { response: 'original answer' } }, { requestedModel: { model: 'flash-high' } }),
+  ], { t });
+  const { session } = await bridge.coordinationHistory('c1');
+  // The stored old alias is resolved once, here, to a planner id from today's catalog — the
+  // coordinator then sends back a value the language server accepts without re-resolving it.
+  assert.equal(session.metadata.desktop?.model, 'MODEL_A');
+  await bridge.sendUserMessage(session.id, 'follow-up', { model: session.metadata.desktop?.model });
+  assert.deepEqual(dig(calls.find(call => call.method === 'SendUserCascadeMessage')?.body, 'cascadeConfig'), {
+    plannerConfig: { requestedModel: { model: 'MODEL_A' } },
+  });
+});
+
+test('Antigravity leaves the send model unset for a history whose model is gone', async t => {
+  const { bridge } = antigravityFixture([
+    agyStep('USER_INPUT', 'DONE', { userInput: { userResponse: 'original question' } }),
+    agyStep('PLANNER_RESPONSE', 'DONE', { plannerResponse: { response: 'original answer' } }, { requestedModel: { model: 'retired-model' } }),
+  ], { t });
+  const { session } = await bridge.coordinationHistory('c1');
+  // No match in the catalog: nothing is stored, so sends go on with the desktop's own model.
+  assert.equal(session.metadata.desktop?.model, undefined);
+  await bridge.sendUserMessage(session.id, 'still works');
 });
 
 test('Antigravity reads a conversation without a transcript from the language server, and shows a turn an error ended as failed', async t => {

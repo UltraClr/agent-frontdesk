@@ -692,7 +692,14 @@ class AntigravityBridge extends EventEmitter {
     // console's model menu starts on it (the list carries it too once it has been read).
     const model = parsed.model || this.catalog?.models.find(item => item.id === parsed.modelId || item.agentId === parsed.modelId)?.name || '';
     if (model) this.lastModels.set(conversationId, model);
-    session.metadata = { ...session.metadata, model, ...(parsed.modelId ? { desktop: { model: String(parsed.modelId) } } : {}) };
+    // Keep two different things apart: `model` is the label shown in the console's menu, while
+    // `desktop.model` is what is sent back to the language server. Resolve the latter here, once,
+    // to a planner id from today's catalog — a history written by an older desktop has an alias
+    // whose spelling changes between versions, and a later send must not depend on it. When it
+    // cannot be resolved, leave it out so the desktop uses the chat's own model instead of
+    // blocking every message on a name it no longer recognizes.
+    const desktopModel = parsed.modelId ? await this.resolvePlannerId(String(parsed.modelId)) : '';
+    session.metadata = { ...session.metadata, model, ...(desktopModel ? { desktop: { model: desktopModel } } : {}) };
     const last = turns.at(-1);
     if (row && session.status === 'busy' && last && !last.statusEvidence) {
       try {
@@ -829,20 +836,27 @@ class AntigravityBridge extends EventEmitter {
     return asText(get(data, 'defaultOverrideModelConfig', 'modelOrAlias', 'model'));
   }
 
-  private async plannerModel(model: string): Promise<string> {
+  // Resolve whatever identifies a model (a planner id, the desktop's label, or a provider alias
+  // written by any desktop version) to the planner id the language server accepts today. Returns
+  // '' when it cannot be resolved — callers decide whether that is a reason to stop or to fall back.
+  // Names are compared loosely on purpose: desktops have written the same model as
+  // "gemini-4-neon-high", "agy-cli/gemini-4-neon:high" and "Gemini 4 Neon (High)". Only a single
+  // model may answer: an ambiguous name is never guessed at.
+  async resolvePlannerId(model: string): Promise<string> {
+    if (!model) return '';
     if (isPlannerModel(model)) return model;
-    // History can carry the provider's alias (modelId). The language server's
-    // planner expects the matching model enum from the desktop's current catalog.
-    // A history written by an older desktop keeps the alias without the provider
-    // prefix and with dashes where the catalog now has a colon ("gemini-4-neon-high"
-    // vs "agy-cli/gemini-4-neon:high"): compare those the same way too. Only a
-    // single model may answer, never a guess when the alias is ambiguous.
-    const normalize = (value: string) => value.toLowerCase().trim().replace(/^agy-cli\//, '').replace(/[/:]/g, '-');
+    const normalize = (value: string) => value.toLowerCase().trim().replace(/^agy-cli\//, '').replace(/[/:()]/g, '-').replace(/\s+/g, ' ').trim();
     const wanted = normalize(model);
     const planner = (await this.getModels()).filter(item => isPlannerModel(item.id));
-    const exact = new Set(planner.filter(item => item.agentId === model).map(item => item.id));
-    const matches = exact.size ? exact : new Set(planner.filter(item => normalize(String(item.agentId || '')) === wanted).map(item => item.id));
-    if (matches.size === 1) return matches.values().next().value!;
+    const exact = new Set(planner.filter(item => item.agentId === model || item.name === model).map(item => item.id));
+    const matches = exact.size ? exact : new Set(planner.filter(item =>
+      normalize(String(item.agentId || '')) === wanted || normalize(item.name) === wanted || normalize(String(item.agentId || '')).replace(/-/g, ' ') === wanted.replace(/-/g, ' ')
+    ).map(item => item.id));
+    return matches.size === 1 ? matches.values().next().value! : '';
+  }
+  private async plannerModel(model: string): Promise<string> {
+    const resolved = await this.resolvePlannerId(model);
+    if (resolved) return resolved;
     throw Object.assign(new Error('Antigravity 桌面端现在没有提供这个模型，消息没有发出'), { status: 400, notSent: true });
   }
 
