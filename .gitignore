@@ -37,3 +37,7 @@ probes/windows/out/
 
 # Group directory, transcript excerpts and delivery journal for this Frontdesk instance
 .frontdesk-groups/
+
+# Strings extracted from the Codex desktop app for reference (not this project's source)
+zh-CN.json
+zh-CN.keys.*.json.codex-gzip
