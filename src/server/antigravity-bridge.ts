@@ -833,7 +833,15 @@ class AntigravityBridge extends EventEmitter {
     if (isPlannerModel(model)) return model;
     // History can carry the provider's alias (modelId). The language server's
     // planner expects the matching model enum from the desktop's current catalog.
-    const matches = new Set((await this.getModels()).filter(item => item.agentId === model && isPlannerModel(item.id)).map(item => item.id));
+    // A history written by an older desktop keeps the alias without the provider
+    // prefix and with dashes where the catalog now has a colon ("gemini-4-neon-high"
+    // vs "agy-cli/gemini-4-neon:high"): compare those the same way too. Only a
+    // single model may answer, never a guess when the alias is ambiguous.
+    const normalize = (value: string) => value.toLowerCase().trim().replace(/^agy-cli\//, '').replace(/[/:]/g, '-');
+    const wanted = normalize(model);
+    const planner = (await this.getModels()).filter(item => isPlannerModel(item.id));
+    const exact = new Set(planner.filter(item => item.agentId === model).map(item => item.id));
+    const matches = exact.size ? exact : new Set(planner.filter(item => normalize(String(item.agentId || '')) === wanted).map(item => item.id));
     if (matches.size === 1) return matches.values().next().value!;
     throw Object.assign(new Error('Antigravity 桌面端现在没有提供这个模型，消息没有发出'), { status: 400, notSent: true });
   }

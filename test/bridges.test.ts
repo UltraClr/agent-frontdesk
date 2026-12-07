@@ -665,6 +665,32 @@ test('Antigravity resolves the session model alias used by the coordinator befor
   assert.equal(calls.filter(call => call.method === 'SendUserCascadeMessage').length, 1);
 });
 
+test('Antigravity resolves a history alias written without the provider prefix or with a dash', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-alias-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const bridge = new __antigravity_bridge.AntigravityBridge({ agyHome: dir, agentapiBin: '/bin/false', catalogs: {} }, { ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:9', ANTIGRAVITY_CSRF_TOKEN: 'csrf' });
+  t.after(() => bridge.dispose());
+  const calls: Array<{ method: string; body: unknown }> = [];
+  bridge.fetch = async (url, options) => {
+    const method = String(url).split('/').at(-1) || '', body = bodyOf(options); calls.push({ method, body });
+    if (method === 'GetCascadeModelConfigData') return answer({ clientModelConfigs: [
+      { label: 'Gemini 4 Neon (High)', modelOrAlias: { model: 'MODEL_PLACEHOLDER_M347' }, modelId: 'agy-cli/gemini-4-neon:high' },
+      { label: 'Gemini 4 Neon (Low)', modelOrAlias: { model: 'MODEL_PLACEHOLDER_M352' }, modelId: 'agy-cli/gemini-4-neon:low' },
+    ] });
+    return answer({});
+  };
+  // An older history wrote the alias without "agy-cli/" and with dashes for colons.
+  await bridge.sendUserMessage('c1', 'follow-up', { model: 'gemini-4-neon-high' });
+  assert.deepEqual(dig(calls.find(call => call.method === 'SendUserCascadeMessage')?.body, 'cascadeConfig'), {
+    plannerConfig: { requestedModel: { model: 'MODEL_PLACEHOLDER_M347' } },
+  });
+  // The exact alias still wins, and an alias that matches nothing is refused.
+  await bridge.sendUserMessage('c1', 'again', { model: 'agy-cli/gemini-4-neon:low' });
+  assert.deepEqual(dig([...calls].reverse().find(call => call.method === 'SendUserCascadeMessage')?.body, 'cascadeConfig'), {
+    plannerConfig: { requestedModel: { model: 'MODEL_PLACEHOLDER_M352' } },
+  });
+  await assert.rejects(bridge.sendUserMessage('c1', 'no', { model: 'gemini-4-neon-max' }), /没有提供这个模型/);
+});
+
 test('Antigravity reads a conversation without a transcript from the language server, and shows a turn an error ended as failed', async t => {
   const { bridge, dir } = antigravityFixture([
     agyStep('USER_INPUT', 'DONE', { userInput: { userResponse: 'build it' } }),
