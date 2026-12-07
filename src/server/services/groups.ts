@@ -127,6 +127,7 @@ export class Groups {
   private timer: ReturnType<typeof setInterval>;
   private polling?: Promise<void>;
   private stopped = false;
+  private healed = false;
   private watches = new Map<string, () => void>();
 
   constructor(private file: string, private profile: string, private host: PluginHost, private runs: RunService, private createNative: CreateNative, private reportChannel: RecordReport = () => {}, private reportTarget: (binding: ReportBinding) => boolean = () => true) {
@@ -448,31 +449,128 @@ export class Groups {
     const hits = available.filter(item => (item.id.split('/').pop() || item.id) === tail);
     return hits.length === 1 ? hits[0]?.id || '' : '';
   }
-  // Answers with the id to create the member with: the configured one, or the catalog id it
-  // resolves to. Throws when the model is gone or the engine cannot apply a model at all.
-  private async checkModel(engine: Engine, setup: GroupMemberSetup | undefined): Promise<string | undefined> {
+  // What a name says about which model it is, punctuation read as a word break: an id, a provider
+  // alias and a label of one model all reduce to the same words. A level is part of that name, so
+  // High never answers for Low.
+  private static words(value: string): string {
+    return value.toLowerCase().replace(/^agy-cli\//, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  }
+  // The id a model is offered under today, found by what it is called: exact first, then a name
+  // that the label extends with a level ("Gemini 3.8 Flash" for "gemini-3.8-flash-medium").
+  // Only a single model may answer.
+  private static namedId(available: Model[], names: string[]): string {
+    for (const name of names) {
+      const wanted = Groups.words(name);
+      if (!wanted) continue;
+      const named = (item: Model) => [item.id, item.name, String(item.agentId || '')].map(value => Groups.words(value));
+      const exact = available.filter(item => named(item).includes(wanted));
+      if (exact.length === 1) return exact[0]!.id;
+      if (exact.length > 1) return '';
+      const extended = available.filter(item => {
+        const label = Groups.words(item.name);
+        return label.split(' ').length >= 2 && (wanted.startsWith(label + ' ') || label.startsWith(wanted + ' '));
+      });
+      if (extended.length === 1) return extended[0]!.id;
+      if (extended.length > 1) return '';
+    }
+    return '';
+  }
+  // The model to create the member with, and the effort that model can run. A choice is read
+  // against today's catalog: the same model under a new provider prefix or a new id still names
+  // itself, and one that has left the catalog is replaced by the engine's default — or by what the
+  // member's own chat last ran, when that is still offered — rather than refusing every turn. A
+  // catalog that cannot be read at all says nothing about the choice, so the engine decides.
+  private async checkModel(engine: Engine, setup: GroupMemberSetup | undefined, remembered?: string): Promise<{ model?: string; reasoningEffort?: string }> {
     const model = setup?.model;
     const effort = setup?.reasoningEffort;
     // Only a configured choice needs validating; a bare member never reads the catalog,
     // which keeps an unset setup free of any native/model lookup.
-    if (!model && !effort) return undefined;
-    const available = await engine.models();
-    let resolved = model;
+    if (!model && !effort) return {};
+    if (model && !engine.capabilities.createRequiresPrompt && !engine.coordinator?.groupMember?.prepareModel) {
+      throw failure('所选模型当前不可用，请重新选择 · ' + model, { status: 409, notSent: true });
+    }
+    let available: Model[] = [];
+    try { available = await engine.models(); }
+    catch { return { model, reasoningEffort: effort }; }
+    // A stand-in catalog (app closed, language server silent) lists ids this project never chose:
+    // it can neither resolve nor replace a model.
+    const catalog = available.filter(item => !item.provisional);
+    if (model && !catalog.length) return { model, reasoningEffort: effort };
+    let resolved = model, replaced = false;
     if (model) {
-      if (!engine.capabilities.createRequiresPrompt && !engine.coordinator?.groupMember?.prepareModel) {
-        throw failure('所选模型当前不可用，请重新选择 · ' + model, { status: 409, notSent: true });
+      const id = Groups.catalogId(catalog, model) || Groups.namedId(catalog, [remembered || '', model]);
+      if (id) resolved = id;
+      else {
+        // Two providers offering the same name is a choice only its owner can make: never guessed.
+        const tail = model.split('/').pop() || model;
+        if (catalog.filter(item => (item.id.split('/').pop() || item.id) === tail).length > 1) {
+          throw failure('所选模型当前不可用，请重新选择 · ' + model, { status: 409, notSent: true });
+        }
+        const fallback = catalog.find(item => item.isDefault) || catalog[0]!;
+        resolved = fallback.id;
+        replaced = true;
+        console.warn('A group member was set to a model the catalog no longer offers; using ' + (fallback.name || fallback.id) + ' instead of ' + model);
       }
-      const id = Groups.catalogId(available, model);
-      if (!id) throw failure('所选模型当前不可用，请重新选择 · ' + model, { status: 409, notSent: true });
-      resolved = id;
     }
-    if (effort) {
-      const target = resolved ? available.find(item => item.id === resolved) : available.find(item => item.isDefault);
-      if (target?.reasoningEfforts?.length && !target.reasoningEfforts.includes(effort)) {
-        throw failure('所选模型没有这一档推理强度 · ' + effort, { status: 409, notSent: true });
+    const target = resolved ? catalog.find(item => item.id === resolved) : catalog.find(item => item.isDefault);
+    if (!effort) {
+      // A name that ends in a level ("… (High)", "model-3.8-flash-medium") carries the effort the
+      // group ran at, as long as the model it resolved to still offers that level.
+      const levels = target?.reasoningEfforts || [];
+      for (const name of [model || '', remembered || '']) {
+        const level = Groups.words(name).split(' ').pop() || '';
+        if (level && levels.includes(level)) return { model: resolved, reasoningEffort: level };
       }
+      return { model: resolved, reasoningEffort: effort };
     }
-    return resolved;
+    if (target?.reasoningEfforts?.length && !target.reasoningEfforts.includes(effort)) {
+      // A replaced model cannot carry another model's level: run it at its own default rather
+      // than refusing. A choice that was not replaced is still reported.
+      if (!replaced) throw failure('所选模型没有这一档推理强度 · ' + effort, { status: 409, notSent: true });
+      return { model: resolved, reasoningEffort: target.defaultReasoningEffort };
+    }
+    return { model: resolved, reasoningEffort: effort };
+  }
+
+  // Keep the member's stored choice on the id the catalog answered with, so the group shows the
+  // model it actually runs on and a later send needs no second resolution. Left alone while a
+  // delivery is being created for it, whose own check decides.
+  private storeMemberModel(roomId: string, memberId: string, checked: { model?: string; reasoningEffort?: string }) {
+    if (!checked.model) return;
+    try {
+      this.transaction(() => {
+        const room = this.record(roomId);
+        const member = room.members.find(item => item.id === memberId);
+        if (!member?.setup || member.setup.model === checked.model) return;
+        member.setup.model = checked.model;
+        member.setup.reasoningEffort = checked.reasoningEffort;
+        this.setRoom(room);
+      });
+    } catch { /* A store that changed underneath keeps its own settings. */ }
+  }
+
+  // A model id outlives the catalog entry it named: a provider renumbers its ids, or the desktop
+  // renames a model. Bring the stored choices up to date once per run, so a group left with a
+  // retired id keeps working without anyone opening its settings.
+  private async healMemberModels() {
+    if (this.healed || this.stopped) return;
+    this.healed = true;
+    for (const row of this.store().prepare('SELECT id FROM rooms').all()) {
+      const id = String(row.id);
+      let members: GroupMember[];
+      try { members = this.record(id).members; } catch { continue; }
+      for (const member of members) {
+        const setup = member.setup;
+        if (!member.dedicated || !setup?.model) continue;
+        const engine = this.host.engines.get(member.engine);
+        if (!engine?.coordinator) continue;
+        try {
+          const checked = await this.checkModel(engine, setup, member.nativeSettings?.model);
+          if (checked.model && checked.model !== setup.model) this.storeMemberModel(id, member.id, checked);
+        } catch { /* Surfaced when the member is used, not at startup. */ }
+      }
+      if (this.stopped) return;
+    }
   }
 
   private readSetup(args: unknown): GroupMemberSetup {
@@ -500,8 +598,9 @@ export class Groups {
     if (member.sessionId) setup.workspace = member.setup?.workspace;
     else await this.checkWorkspace(engine, effectiveWorkspace(room, { ...member, setup }));
     // Store the id the catalog knows the picked model by, so a later send never re-resolves it.
-    const resolved = await this.checkModel(engine, setup);
-    if (resolved) setup.model = resolved;
+    const checked = await this.checkModel(engine, setup, member.nativeSettings?.model);
+    if (checked.model) setup.model = checked.model;
+    if (checked.reasoningEffort !== setup.reasoningEffort) setup.reasoningEffort = checked.reasoningEffort;
     this.transaction(() => {
       const current = this.record(id);
       const stored = current.members.find(item => item.id === memberId);
@@ -614,8 +713,11 @@ export class Groups {
         const alias = bounded(get(item, 'alias'), 80) || target.label;
         member = { id: randomUUID(), engine: engineId, title: room.name + ' · ' + alias, alias, dedicated: true, setup: this.readSetup(get(item, 'setup')) };
         await this.checkWorkspace(target, effectiveWorkspace(room, member));
-        const resolved = await this.checkModel(target, member.setup);
-        if (resolved && member.setup) member.setup.model = resolved;
+        const checked = await this.checkModel(target, member.setup);
+        if (member.setup && checked.model) {
+          member.setup.model = checked.model;
+          if (checked.reasoningEffort !== member.setup.reasoningEffort) member.setup.reasoningEffort = checked.reasoningEffort;
+        }
       } else {
         let catalog = catalogs.get(engineId);
         if (!catalog) { catalog = await adapter.catalog(); catalogs.set(engineId, catalog); }
@@ -1585,11 +1687,14 @@ export class Groups {
       const blocked = await engine.blocked?.(null);
       if (blocked) throw new Error(blocked);
       await this.checkWorkspace(engine, workspace);
-      // The id the catalog knows the configured model by, applied at creation.
-      model = await this.checkModel(engine, member.setup);
+      // The id the catalog knows the configured model by, applied at creation, and kept in the
+      // member's settings so the group shows the model it runs on.
+      const checked = await this.checkModel(engine, member.setup, member.nativeSettings?.model);
+      model = checked.model;
+      reasoningEffort = checked.reasoningEffort;
+      this.storeMemberModel(room.id, member.id, checked);
       if (cwd && privateFolder) fs.mkdirSync(cwd, { recursive: true, mode: 0o700 });
       if (requiresPrompt) model = model || await adapter.defaultModel?.();
-      reasoningEffort = member.setup?.reasoningEffort;
     } catch (error) {
       this.memberPreflightIssue(work, member, error, errorField(error, 'notSent') === true);
       return;
@@ -1629,6 +1734,9 @@ export class Groups {
 
   private async tick() {
     if (this.stopped || (!this.db && !fs.existsSync(this.file))) return;
+    // Once per run: a member keeps its own choice until the catalog says that id is gone, and then
+    // it is moved to the model it can run instead of waiting for a person.
+    if (!this.healed) await this.healMemberModels();
     const pendingRooms = this.store().prepare("SELECT data FROM rooms WHERE state IN ('queued','confirming') ORDER BY updated").all();
     for (const row of pendingRooms) {
       if (this.stopped) return;
@@ -1731,8 +1839,9 @@ export class Groups {
               throw new Error('成员会话已开始，请沿用桌面模型或打开原会话修改');
             }
             if (!history.turns.length) {
-              const resolved = await this.checkModel(engine, initialMember.setup);
-              if (resolved) await engine.coordinator.groupMember?.prepareModel?.(work.target, resolved);
+              const checked = await this.checkModel(engine, initialMember.setup, initialMember.nativeSettings?.model);
+              if (checked.model) await engine.coordinator.groupMember?.prepareModel?.(work.target, checked.model);
+              this.storeMemberModel(room.id, initialMember.id, checked);
             }
           } catch (error) {
             this.memberPreflightIssue(work, initialMember, error, true);

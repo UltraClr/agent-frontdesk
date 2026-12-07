@@ -30,10 +30,12 @@ import type {
 } from '../shared/contract.js';
 
 // Values documented by `agentapi new-conversation --model=<flash_lite|flash|pro|model_id>`.
+// Stand-ins shown while the language server cannot be asked what it offers. They are marked so a
+// choice made against the real catalog is never replaced by one of them (Groups#checkModel).
 const MODEL_ALIASES: Model[] = [
-  { id: 'pro', name: 'Gemini Pro' },
-  { id: 'flash', name: 'Gemini Flash' },
-  { id: 'flash_lite', name: 'Gemini Flash Lite' },
+  { id: 'pro', name: 'Gemini Pro', provisional: true },
+  { id: 'flash', name: 'Gemini Flash', provisional: true },
+  { id: 'flash_lite', name: 'Gemini Flash Lite', provisional: true },
 ];
 const NO_AGENTAPI = '未发现 agentapi，请确认已安装 Antigravity 或设置 AGENTAPI_BIN';
 const NO_LS = '未找到正在运行的 Antigravity。请打开 Antigravity 桌面端后重试。';

@@ -1018,7 +1018,7 @@ test('a confirmed pre-send host failure can recover through the native draft', a
   assert.equal(fixture.created.length, 1);
 });
 
-test('an unregistered workspace or missing model is surfaced before a new member can receive a turn', async t => {
+test('an unregistered workspace is surfaced before a new member can receive a turn, and a model the catalog dropped is replaced', async t => {
   const fixture = setup(t);
   const groups = await fixture.reopen();
   const workspace = path.join(fixture.directory, 'real-project');
@@ -1026,30 +1026,104 @@ test('an unregistered workspace or missing model is surfaced before a new member
   fixture.codex.coordinator!.groupProject = true;
   fixture.codex.projects = () => [{ id: 'host-project', name: 'Hosts', cwd: groups.directory(fixture.codex) }];
   const request = { key: 'validate', name: 'Validate', workspace, members: [
-    { engine: 'codex', newSession: true, alias: 'Worker', setup: { model: 'retired' } },
+    { engine: 'codex', newSession: true, alias: 'Worker', setup: { model: 'MODEL_OLD' } },
   ] };
   await assert.rejects(groups.create(fixture.codex, request), /登记所选项目/);
   const otherProjects = fixture.codex.projects;
   fixture.codex.projects = async () => [...await otherProjects(), { id: 'real', name: 'Project', cwd: workspace }];
-  fixture.codex.models = () => [{ id: 'retired', name: 'Old Model' }];
+  fixture.codex.models = () => [{ id: 'MODEL_OLD', name: 'Old Model' }];
   const { id } = await groups.create(fixture.codex, request);
   await groups.poll();
-  fixture.codex.models = () => [{ id: 'replacement', name: 'Replacement' }];
+  // The desktop retired the id: the member runs on the model offered now instead of refusing the turn.
+  fixture.codex.models = () => [{ id: 'MODEL_NEW', name: 'Replacement', isDefault: true }];
   groups.send(id, { key: 'one', member: 'Worker', text: 'Keep this exact task' });
-  await groups.poll();
-  const old = groups.view(id);
-  assert.equal(old.deliveries[0]?.state, 'blocked');
-  assert.match(must(old.deliveries[0]?.note), /所选模型当前不可用/);
-  assert.equal(fixture.created.length, 1);
-  const member = must(old.members[0]);
-  assert.equal(member.canEditSetup, true);
-  await groups.configureMember(id, member.id, { model: 'replacement' });
-  groups.retryDelivery(id, must(old.deliveries[0]?.id));
   await groups.poll(); await groups.poll();
-  const repaired = groups.view(id);
-  assert.equal(fixture.created[1]?.input.model, 'replacement');
+  const view = groups.view(id);
+  assert.deepEqual(view.deliveries.filter(delivery => delivery.state === 'blocked'), []);
+  assert.equal(fixture.created[1]?.input.model, 'MODEL_NEW');
   assert.match(must(fixture.created[1]?.input.prompt), /Keep this exact task/);
-  assert.equal(repaired.messages.filter(message => message.kind === 'user').length, 1);
+  // The group shows the model it actually runs on, so a later send needs no second look.
+  assert.equal(must(view.members[0]).setup?.model, 'MODEL_NEW');
+  assert.equal(view.messages.filter(message => message.kind === 'user').length, 1);
+});
+
+test('a model written as the old desktop alias runs on the model its label names today', async t => {
+  const fixture = setup(t);
+  const groups = await fixture.reopen();
+  const workspace = path.join(fixture.directory, 'real-project');
+  fs.mkdirSync(workspace);
+  fixture.codex.coordinator!.groupProject = true;
+  fixture.codex.projects = () => [{ id: 'host-project', name: 'Hosts', cwd: groups.directory(fixture.codex) }, { id: 'real', name: 'Project', cwd: workspace }];
+  fixture.codex.models = () => [
+    { id: 'provider-a/model-3.8-flash', name: 'Model 3.8 Flash', reasoningEfforts: ['low', 'medium', 'high'] },
+    { id: 'provider-a/model-4-neon', name: 'Model 4 Neon (High)' },
+  ];
+  const { id } = await groups.create(fixture.codex, { key: 'alias', name: 'Alias', workspace, members: [
+    { engine: 'codex', newSession: true, alias: 'Worker', setup: { model: 'model-3.8-flash-medium' } },
+  ] });
+  await groups.poll();
+  groups.send(id, { key: 'one', member: 'Worker', text: 'Go' });
+  await groups.poll(); await groups.poll();
+  // The alias names the model whose label it extends, and its own level comes with it.
+  assert.equal(fixture.created[1]?.input.model, 'provider-a/model-3.8-flash');
+  assert.equal(fixture.created[1]?.input.reasoningEffort, 'medium');
+  assert.equal(must(groups.view(id).members[0]).setup?.model, 'provider-a/model-3.8-flash');
+});
+
+test('a catalog that cannot be read leaves the chosen model to the engine instead of refusing the turn', async t => {
+  const fixture = setup(t);
+  const groups = await fixture.reopen();
+  const workspace = path.join(fixture.directory, 'real-project');
+  fs.mkdirSync(workspace);
+  fixture.codex.coordinator!.groupProject = true;
+  fixture.codex.projects = () => [{ id: 'host-project', name: 'Hosts', cwd: groups.directory(fixture.codex) }, { id: 'real', name: 'Project', cwd: workspace }];
+  fixture.codex.models = () => [{ id: 'MODEL_KEPT', name: 'Kept' }];
+  const { id } = await groups.create(fixture.codex, { key: 'offline', name: 'Offline', workspace, members: [
+    { engine: 'codex', newSession: true, alias: 'Worker', setup: { model: 'MODEL_KEPT' } },
+  ] });
+  await groups.poll();
+  // A closed app answers nothing about its models; that is not a reason to call the choice missing.
+  fixture.codex.models = () => { throw new Error('请打开 Codex'); };
+  groups.send(id, { key: 'one', member: 'Worker', text: 'Go' });
+  await groups.poll(); await groups.poll();
+  assert.deepEqual(groups.view(id).deliveries.filter(delivery => delivery.state === 'blocked'), []);
+  assert.equal(fixture.created[1]?.input.model, 'MODEL_KEPT');
+});
+
+test('a stand-in catalog never replaces the model the group chose', async t => {
+  const fixture = setup(t);
+  const groups = await fixture.reopen();
+  fixture.agy.models = () => [{ id: 'pro', name: 'Gemini Pro', provisional: true }];
+  const { id } = await groups.create(fixture.agy, { key: 'stand-in', name: 'Stand-in', members: [
+    { engine: 'antigravity', newSession: true, alias: 'Worker', setup: { model: 'MODEL_PLACEHOLDER_M347' } },
+  ] });
+  await groups.poll();
+  groups.send(id, { key: 'one', member: 'Worker', text: 'Go' });
+  await groups.poll(); await groups.poll();
+  assert.equal(fixture.created[1]?.input.model, 'MODEL_PLACEHOLDER_M347');
+  assert.equal(must(groups.view(id).members[0]).setup?.model, 'MODEL_PLACEHOLDER_M347');
+});
+
+test('a group left on a retired id moves to the model offered now on its next run', async t => {
+  const fixture = setup(t);
+  let groups = await fixture.reopen();
+  const workspace = path.join(fixture.directory, 'real-project');
+  fs.mkdirSync(workspace);
+  fixture.codex.coordinator!.groupProject = true;
+  fixture.codex.projects = () => [{ id: 'host-project', name: 'Hosts', cwd: groups.directory(fixture.codex) }, { id: 'real', name: 'Project', cwd: workspace }];
+  fixture.codex.models = () => [{ id: 'MODEL_OLD', name: 'Old Model' }];
+  const { id } = await groups.create(fixture.codex, { key: 'heal', name: 'Heal', workspace, members: [
+    { engine: 'codex', newSession: true, alias: 'Worker', setup: { model: 'MODEL_OLD' } },
+  ] });
+  await groups.poll();
+  groups.send(id, { key: 'one', member: 'Worker', text: 'Go' });
+  await groups.poll(); await groups.poll();
+  assert.equal(must(groups.view(id).members[0]).sessionId !== undefined, true);
+  // Next run, the id is no longer in the catalog: the stored choice is brought up to date.
+  fixture.codex.models = () => [{ id: 'MODEL_NEW', name: 'Replacement', isDefault: true }];
+  groups = await fixture.reopen();
+  await groups.poll();
+  assert.equal(must(groups.view(id).members[0]).setup?.model, 'MODEL_NEW');
 });
 
 test('a member model that only lost its provider prefix is taken as the same model, and stored under its catalog id', async t => {
