@@ -1052,6 +1052,34 @@ test('an unregistered workspace or missing model is surfaced before a new member
   assert.equal(repaired.messages.filter(message => message.kind === 'user').length, 1);
 });
 
+test('a member model that only lost its provider prefix is taken as the same model, and stored under its catalog id', async t => {
+  const fixture = setup(t);
+  const groups = await fixture.reopen();
+  const workspace = path.join(fixture.directory, 'real-project');
+  fs.mkdirSync(workspace);
+  fixture.codex.coordinator!.groupProject = true;
+  fixture.codex.projects = () => [{ id: 'host-project', name: 'Hosts', cwd: groups.directory(fixture.codex) }, { id: 'real', name: 'Project', cwd: workspace }];
+  fixture.codex.models = () => [{ id: 'reeliverseapi-3/gpt-6.2-sol', name: 'GPT-6.2 Sol' }, { id: 'grok/grok-4.7', name: 'Grok 4.7' }];
+  const { id } = await groups.create(fixture.codex, { key: 'prefix', name: 'Prefix', workspace, members: [
+    { engine: 'codex', newSession: true, alias: 'Worker', setup: { model: 'gpt-6.2-sol' } },
+  ] });
+  await groups.poll();
+  // Stored under the id the catalog knows it by, so a later send needs no second resolution.
+  assert.equal(must(groups.view(id).members[0]).setup?.model, 'reeliverseapi-3/gpt-6.2-sol', 'stores catalog id');
+  groups.send(id, { key: 'one', member: 'Worker', text: 'Go' });
+  await groups.poll(); await groups.poll();
+  // The turn goes out: the prefix-less id no longer blocks the member as an unknown model.
+  // The member is created with the id the catalog knows the model by (the host chat is created first).
+  assert.equal(fixture.created.length, 2);
+  assert.equal(fixture.created[1]?.input.model, 'reeliverseapi-3/gpt-6.2-sol');
+  assert.deepEqual(groups.view(id).deliveries.filter(delivery => delivery.state === 'blocked'), []);
+  // Two providers offering the same tail is ambiguous: it is refused, never guessed.
+  fixture.codex.models = () => [{ id: 'a/gpt-6.2-sol', name: 'A' }, { id: 'b/gpt-6.2-sol', name: 'B' }];
+  await assert.rejects(groups.create(fixture.codex, { key: 'two', name: 'Two', workspace, members: [
+    { engine: 'codex', newSession: true, alias: 'Worker', setup: { model: 'gpt-6.2-sol' } },
+  ] }), /所选模型当前不可用/);
+});
+
 test('a blank-chat engine applies the selected model before the first prompt in a shared project', async t => {
   const fixture = setup(t);
   const groups = await fixture.reopen();

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import type { CreateInput, CreateResult, Engine, FrontdeskSessionRole, TimeValue, UnifiedSession, UnifiedTurn } from '../../shared/contract.js';
+import type { CreateInput, CreateResult, Engine, FrontdeskSessionRole, Model, TimeValue, UnifiedSession, UnifiedTurn } from '../../shared/contract.js';
 import type { GroupDelivery, GroupDispatchStep, GroupEngine, GroupMember, GroupMemberOptions, GroupMemberSetup, GroupMessage, GroupState, GroupSummary, GroupTask, GroupView } from '../../shared/groups.js';
 import type { InboxSignal } from '../../shared/inbox.js';
 import { templatePrompt, type GroupMessagePage, type GroupResults, type GroupTemplate, type GroupTemplatePreview } from '../../shared/group-workflow.js';
@@ -438,25 +438,41 @@ export class Groups {
     }
   }
 
-  private async checkModel(engine: Engine, setup: GroupMemberSetup | undefined) {
+  // The catalog id a configured model names today, or '' when none does. A model that only lost
+  // (or gained) its provider prefix names the same model: "gpt-6.2-sol" and
+  // "reeliverseapi-3/gpt-6.2-sol" are taken as one when exactly one model answers to that tail —
+  // never a guess when two providers offer the same name.
+  private static catalogId(available: Model[], model: string): string {
+    if (available.some(item => item.id === model)) return model;
+    const tail = model.split('/').pop() || model;
+    const hits = available.filter(item => (item.id.split('/').pop() || item.id) === tail);
+    return hits.length === 1 ? hits[0]?.id || '' : '';
+  }
+  // Answers with the id to create the member with: the configured one, or the catalog id it
+  // resolves to. Throws when the model is gone or the engine cannot apply a model at all.
+  private async checkModel(engine: Engine, setup: GroupMemberSetup | undefined): Promise<string | undefined> {
     const model = setup?.model;
     const effort = setup?.reasoningEffort;
     // Only a configured choice needs validating; a bare member never reads the catalog,
     // which keeps an unset setup free of any native/model lookup.
-    if (!model && !effort) return;
+    if (!model && !effort) return undefined;
     const available = await engine.models();
+    let resolved = model;
     if (model) {
-      if ((!engine.capabilities.createRequiresPrompt && !engine.coordinator?.groupMember?.prepareModel) ||
-        !available.some(item => item.id === model)) {
+      if (!engine.capabilities.createRequiresPrompt && !engine.coordinator?.groupMember?.prepareModel) {
         throw failure('所选模型当前不可用，请重新选择 · ' + model, { status: 409, notSent: true });
       }
+      const id = Groups.catalogId(available, model);
+      if (!id) throw failure('所选模型当前不可用，请重新选择 · ' + model, { status: 409, notSent: true });
+      resolved = id;
     }
     if (effort) {
-      const target = model ? available.find(item => item.id === model) : available.find(item => item.isDefault);
+      const target = resolved ? available.find(item => item.id === resolved) : available.find(item => item.isDefault);
       if (target?.reasoningEfforts?.length && !target.reasoningEfforts.includes(effort)) {
         throw failure('所选模型没有这一档推理强度 · ' + effort, { status: 409, notSent: true });
       }
     }
+    return resolved;
   }
 
   private readSetup(args: unknown): GroupMemberSetup {
@@ -483,7 +499,9 @@ export class Groups {
     const setup = this.readSetup(args);
     if (member.sessionId) setup.workspace = member.setup?.workspace;
     else await this.checkWorkspace(engine, effectiveWorkspace(room, { ...member, setup }));
-    await this.checkModel(engine, setup);
+    // Store the id the catalog knows the picked model by, so a later send never re-resolves it.
+    const resolved = await this.checkModel(engine, setup);
+    if (resolved) setup.model = resolved;
     this.transaction(() => {
       const current = this.record(id);
       const stored = current.members.find(item => item.id === memberId);
@@ -596,7 +614,8 @@ export class Groups {
         const alias = bounded(get(item, 'alias'), 80) || target.label;
         member = { id: randomUUID(), engine: engineId, title: room.name + ' · ' + alias, alias, dedicated: true, setup: this.readSetup(get(item, 'setup')) };
         await this.checkWorkspace(target, effectiveWorkspace(room, member));
-        await this.checkModel(target, member.setup);
+        const resolved = await this.checkModel(target, member.setup);
+        if (resolved && member.setup) member.setup.model = resolved;
       } else {
         let catalog = catalogs.get(engineId);
         if (!catalog) { catalog = await adapter.catalog(); catalogs.set(engineId, catalog); }
@@ -1566,9 +1585,10 @@ export class Groups {
       const blocked = await engine.blocked?.(null);
       if (blocked) throw new Error(blocked);
       await this.checkWorkspace(engine, workspace);
-      await this.checkModel(engine, member.setup);
+      // The id the catalog knows the configured model by, applied at creation.
+      model = await this.checkModel(engine, member.setup);
       if (cwd && privateFolder) fs.mkdirSync(cwd, { recursive: true, mode: 0o700 });
-      if (requiresPrompt) model = member.setup?.model || await adapter.defaultModel?.();
+      if (requiresPrompt) model = model || await adapter.defaultModel?.();
       reasoningEffort = member.setup?.reasoningEffort;
     } catch (error) {
       this.memberPreflightIssue(work, member, error, errorField(error, 'notSent') === true);
@@ -1711,8 +1731,8 @@ export class Groups {
               throw new Error('成员会话已开始，请沿用桌面模型或打开原会话修改');
             }
             if (!history.turns.length) {
-              await this.checkModel(engine, initialMember.setup);
-              if (initialModel) await engine.coordinator.groupMember?.prepareModel?.(work.target, initialModel);
+              const resolved = await this.checkModel(engine, initialMember.setup);
+              if (resolved) await engine.coordinator.groupMember?.prepareModel?.(work.target, resolved);
             }
           } catch (error) {
             this.memberPreflightIssue(work, initialMember, error, true);

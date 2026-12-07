@@ -230,7 +230,7 @@ class AntigravityBridge extends EventEmitter {
   home: string; config: AntigravityConfig; agyDir: string; dbPath: string; brainDir: string; binPath: string | null | undefined;
   env: NodeJS.ProcessEnv; activeWatchers: Map<string, { cleanup: () => void; emitter: EngineEmitter }>; historyCache: Map<string, ParsedHistory>;
   fetch: typeof fetch; stopping: Set<string>; watchMs: number; settleMs: number; giveUpMs: number;
-  catalog: { at: number; models: Model[] } | null; lastModels: Map<string, string>; asks: Map<string, AgAsk>;
+  catalog: { at: number; models: Model[] } | null; catalogMissAt = 0; lastModels: Map<string, string>; asks: Map<string, AgAsk>;
   recentCache?: Map<string, { key: string; messages: RecentMessage[] }>;
   private nativeLimits = new Map<string, { key: string; limits: Map<number, AgRecord> }>();
   lsCache: { at: number; value: LsEnv } | null;
@@ -822,12 +822,15 @@ class AntigravityBridge extends EventEmitter {
     const configured = this.config.catalogs?.['antigravity'];
     if (configured) return configured;
     if (this.catalog && Date.now() - this.catalog.at < 60000) return this.catalog.models;
+    // A catalog read that just failed is not retried on every lookup: callers (a group's poll, a
+    // history read) ask often, and a hung language server would otherwise cost a timeout each time.
+    if (!this.catalog && this.catalogMissAt && Date.now() - this.catalogMissAt < 30000) return MODEL_ALIASES;
     try {
       const data = await this.ls('GetCascadeModelConfigData');
       const models = list(get(data, 'clientModelConfigs')).filter(item => !get(item, 'disabled') && get(item, 'label') && get(item, 'modelOrAlias', 'model'))
         .map(item => ({ id: asText(get(item, 'modelOrAlias', 'model')), name: asText(get(item, 'label')), agentId: asText(get(item, 'modelId') || '') }));
-      if (models.length) this.catalog = { at: Date.now(), models };
-    } catch {}
+      if (models.length) { this.catalog = { at: Date.now(), models }; this.catalogMissAt = 0; }
+    } catch { this.catalogMissAt = Date.now(); }
     return this.catalog?.models || MODEL_ALIASES;
   }
 
@@ -845,12 +848,15 @@ class AntigravityBridge extends EventEmitter {
   async resolvePlannerId(model: string): Promise<string> {
     if (!model) return '';
     if (isPlannerModel(model)) return model;
-    const normalize = (value: string) => value.toLowerCase().trim().replace(/^agy-cli\//, '').replace(/[/:()]/g, '-').replace(/\s+/g, ' ').trim();
+    // Anything that is not a letter or digit separates words, so a model's id, alias and label
+    // all reduce to the same key: the provider alias and the "Gemini 4 Neon (High)" label both
+    // become "gemini 4 neon high". High and Low stay apart.
+    const normalize = (value: string) => value.toLowerCase().trim().replace(/^agy-cli\//, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
     const wanted = normalize(model);
     const planner = (await this.getModels()).filter(item => isPlannerModel(item.id));
     const exact = new Set(planner.filter(item => item.agentId === model || item.name === model).map(item => item.id));
     const matches = exact.size ? exact : new Set(planner.filter(item =>
-      normalize(String(item.agentId || '')) === wanted || normalize(item.name) === wanted || normalize(String(item.agentId || '')).replace(/-/g, ' ') === wanted.replace(/-/g, ' ')
+      normalize(String(item.agentId || '')) === wanted || normalize(item.name) === wanted
     ).map(item => item.id));
     return matches.size === 1 ? matches.values().next().value! : '';
   }

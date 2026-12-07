@@ -707,6 +707,23 @@ test('Antigravity normalizes the send model when it reads a history, so later se
   });
 });
 
+test('Antigravity resolves a model by its label, its provider alias or its id, but never across levels', async t => {
+  const { bridge } = antigravityFixture([], { t });
+  const alias = 'provider-x/model-neon:high', label = 'Model Neon (High)', planner = 'MODEL_NEON_HIGH';
+  Object.assign(bridge, { catalog: { at: Date.now(), models: [
+    { id: planner, name: label, agentId: alias },
+    { id: 'MODEL_NEON_LOW', name: 'Model Neon (Low)', agentId: 'provider-x/model-neon:low' },
+  ] } });
+  // The label, the alias and the id of one model all resolve to its id.
+  for (const name of [label, alias, 'model-neon-high'])
+    assert.equal(await bridge.resolvePlannerId(name), planner, name);
+  // A different level of the same model is not that model, and neither is an unknown name.
+  assert.equal(await bridge.resolvePlannerId('Model Neon (Low)'), 'MODEL_NEON_LOW');
+  assert.equal(await bridge.resolvePlannerId('model-neon-xhigh'), '');
+  // A planner id is taken as is.
+  assert.equal(await bridge.resolvePlannerId(planner), planner);
+});
+
 test('Antigravity leaves the send model unset for a history whose model is gone', async t => {
   const { bridge } = antigravityFixture([
     agyStep('USER_INPUT', 'DONE', { userInput: { userResponse: 'original question' } }),
