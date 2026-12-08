@@ -112,7 +112,12 @@ class RunService {
         const history = await this.host.get(engineId).read(id);
         const nativeId = record.emitter?.turnId;
         const turn = history.turns?.find(turn => turn.id === nativeId);
-        if (!turn?.statusEvidence) return;
+        if (!turn) return;
+        // Evidence names the record that proved the end. A desktop record that already carries a
+        // terminal status and its time is proof enough to close a run the console lost track of
+        // (Antigravity's turns carry no evidence of their own).
+        const ended = turn.completedAt != null && ['completed', 'failed', 'interrupted'].includes(turn.status);
+        if (!turn.statusEvidence && !ended) return;
         const presented = presentHistory({ turns: [turn] }).turns[0];
         if (!presented) return;
         for (const message of presented.messages) record.emit('message.updated', { ...message, status: 'completed' });

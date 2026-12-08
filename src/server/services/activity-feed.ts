@@ -167,8 +167,11 @@ class ActivityFeed {
             changed = this.notice(engine.id, session.id, message, historical && !currentSpeech) || changed;
           }
           if (activeRun && activeRun.run.status !== 'reconnecting') {
-            if (previous && (previous.waitingFor !== waitingFor || previous.title !== session.title)) {
-              this.entries.set(key, { ...previous, waitingFor, title: session.title }); changed = true;
+            // The console's own run does not outvote the desktop on whether the chat is working: a
+            // run that lost its turn must not keep the badge spinning once the desktop has finished,
+            // and a chat the desktop is working keeps it whether or not a run was started here.
+            if (previous && (previous.running !== running || previous.waitingFor !== waitingFor || previous.title !== session.title)) {
+              this.entries.set(key, { ...previous, running, waitingFor, title: session.title }); changed = true;
             }
             continue;
           }

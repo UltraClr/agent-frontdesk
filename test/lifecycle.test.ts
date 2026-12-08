@@ -154,6 +154,21 @@ test('transport loss preserves the active task rather than claiming failure', as
   emitter.emit('error', Object.assign(new Error('Connection dropped'), { transport: true }));
   await new Promise(resolve => setImmediate(resolve)); assert.ok(runs.get('provider', 's')); assert.equal(runs.get('provider', 's')?.run.status, 'reconnecting'); runs.dispose();
 });
+test('a run the console lost track of is closed by the desktop turn that finished, evidence or not', async () => {
+  const { PluginHost } = __core_plugin_host; const { RunService } = __core_run_service;
+  const host = new PluginHost(), hub = new EventHub(), emitter = new EngineEvents(); emitter.turnId = 'native';
+  // Antigravity's turns carry no status evidence of their own, only a terminal status and its time.
+  host.register(fake<Engine>({ ...required, id: 'provider', label: 'Provider', capabilities: {},
+    read: async () => fake<History>({ turns: [fake<UnifiedTurn>({ id: 'native', status: 'completed', completedAt: Date.now(), userPrompt: 'task', steps: [], messages: [] })] }),
+    send: () => emitter }));
+  const runs = new RunService(host, hub);
+  runs.start('provider', 's', { prompt: 'task' });
+  await new Promise(resolve => setImmediate(resolve));
+  emitter.emit('error', Object.assign(new Error('Connection dropped'), { transport: true }));
+  await new Promise(resolve => setTimeout(resolve, 80));
+  assert.equal(runs.get('provider', 's'), undefined, 'the finished desktop turn closes the run');
+  runs.dispose();
+});
 test('new speech marks unread while execution continues without inventing task completion', async () => {
   const { ReadMarkers } = await import('../src/client/js/navigation.js'); const markers = new ReadMarkers();
   const hub = new EventHub(), feed = new ActivityFeed(hostOf(), hub, noRuns());
@@ -173,6 +188,15 @@ test('a console run that lost its turn is shown working only while the desktop r
   status = 'busy'; await feed.poll();
   assert.equal(at(feed.snapshot().sessions, 0).running, true); assert.equal(at(feed.snapshot().sessions, 0).confirmedTerminal, false);
   status = 'idle'; await feed.poll(); assert.equal(at(feed.snapshot().sessions, 0).running, false);
+  // The same holds while the console still believes its run is going: the desktop decides.
+  const stuck = fake<RunRecord>({ run: fake<RunTurn>({ status: 'running', timestamp: new Date().toISOString() }) });
+  const stuckHub = new EventHub(), stuckFeed = new ActivityFeed(host, stuckHub, fake<RunService>({ get: () => stuck }));
+  stuckHub.publish('codex', 's', 't', 'run.started', { turn: fake<RunTurn>({}) });
+  await stuckFeed.poll();
+  assert.equal(at(stuckFeed.snapshot().sessions, 0).running, false, 'a run the desktop does not back stops the spinner');
+  status = 'busy'; await stuckFeed.poll();
+  assert.equal(at(stuckFeed.snapshot().sessions, 0).running, true, 'and the desktop working keeps it');
+  stuckFeed.dispose();
   // A chat first seen while its turn runs speaks what that turn has said so far.
   status = 'busy'; const fresh = new ActivityFeed(host, new EventHub(), noRuns()); await fresh.poll();
   assert.equal(at(fresh.snapshot().notices, 0).preview, 'First line of the turn'); feed.dispose(); fresh.dispose();
