@@ -2372,7 +2372,12 @@ a.coordinator-task:focus-visible { outline-offset: -2px; }
 .group-message[data-kind="notice"] { background: none; border-style: dashed; }
 .group-message header, .group-message footer { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; font-size: 12px; }
 .group-message header strong { font-weight: 640; }
-.group-message > .markdown { margin-block: 7px; }
+.group-message > .markdown { margin-block: 7px; max-width: 76ch; line-height: 1.68; }
+.group-message > .markdown.is-clamped { max-height: 420px; overflow: hidden; -webkit-mask-image: linear-gradient(to bottom, #000 74%, transparent); mask-image: linear-gradient(to bottom, #000 74%, transparent); }
+.group-message > .markdown.is-clamped.is-open { max-height: none; -webkit-mask-image: none; mask-image: none; }
+.group-expand { margin-block: 2px 6px; padding: 3px 9px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface); color: var(--muted); font-size: 12px; }
+.group-expand:hover { color: var(--text); background: var(--hover); }
+.group-message-time { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
 .group-message > .markdown > :first-child { margin-block-start: 0; }
 .group-message > .markdown > :last-child { margin-block-end: 0; }
 .group-message-face { display: inline-flex; align-items: center; }

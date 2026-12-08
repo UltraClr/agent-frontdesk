@@ -1157,6 +1157,36 @@ test('a member model that only lost its provider prefix is taken as the same mod
   ] }), /所选模型当前不可用/);
 });
 
+test('a long member reply keeps its end in an excerpt, and reads whole when asked for by id', async t => {
+  const fixture = setup(t);
+  const groups = await fixture.reopen();
+  const { id } = await fixture.create(fixture.codex, 'long-reply');
+  await groups.poll();
+  const room = groups.view(id);
+  const hostTarget = 'codex:' + room.sessionId;
+  groups.send(id, { key: 'task', text: 'Compare the two designs' });
+  await groups.poll();
+  // An ask brings the reply back to the host; a plain collect would finish without it.
+  fixture.finish(fixture.sent.length - 1, groupAction({ action: 'ask', member: 'A', text: 'Describe the design' }));
+  await groups.poll(); await groups.poll();
+  const tail = 'END-OF-REPORT';
+  fixture.finish(fixture.sent.length - 1, 'x'.repeat(30000) + ' ' + tail);
+  await groups.poll(); await groups.poll();
+  const excerpt = must(fixture.sent.filter(item => item.target === hostTarget).at(-1)).prompt;
+  // The excerpt is bounded, says how much it left out, and keeps the conclusion at the end.
+  assert.match(excerpt, /characters omitted/);
+  assert.match(excerpt, new RegExp(tail));
+  assert.doesNotMatch(excerpt, /x{30000}/);
+  const reply = must(groups.view(id).messages.find(message => message.kind === 'member'));
+  assert.equal(typeof reply.at, 'number');
+  // The host can ask for that one message in full, answering the turn it was just given.
+  fixture.finish(fixture.sent.length - 1, groupAction({ action: 'read', message: reply.id }));
+  await groups.poll(); await groups.poll();
+  const whole = must(fixture.sent.filter(item => item.target === hostTarget).at(-1)).prompt;
+  assert.match(whole, new RegExp(tail));
+  assert.doesNotMatch(whole, /characters omitted/);
+});
+
 test('a member that already ran takes a new model on its next turn, without starting another chat', async t => {
   const fixture = setup(t);
   const groups = await fixture.reopen();

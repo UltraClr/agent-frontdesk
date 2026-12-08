@@ -61,6 +61,8 @@ const EN: Record<string, string> = {
   '跟随桌面新会话': 'Use desktop new-chat settings', '跟随模型默认': 'Use model default',
   '成员创建设置': 'Member setup',
   '成员设置': 'Member settings',
+  '没有这条群消息': 'No such group message',
+  '展开全文': 'Show the whole message',
   '保存后，这个成员从下一轮起改用这里的模型和推理强度，会话继续。': "Saved settings apply from this member's next turn; its chat carries on.",
   '管理成员': 'Manage members',
   '群成员': 'Group members',

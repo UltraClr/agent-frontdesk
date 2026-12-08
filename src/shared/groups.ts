@@ -66,6 +66,8 @@ export interface GroupMessage {
   kind: 'user' | 'host' | 'member' | 'notice';
   text: string;
   author: string;
+  /** When the message was written; older journals have none. */
+  at?: number;
   replyTo?: string;
   native?: { engine: string; id: string; turn: string };
   replaces?: string;

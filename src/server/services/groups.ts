@@ -65,6 +65,7 @@ interface Work extends GroupDelivery {
   included?: string[];
   contextReads?: number;
   moreMemberReplies?: boolean;
+  fullSources?: boolean;
   supplement?: boolean;
   automated?: boolean;
   channelReport?: string;
@@ -72,6 +73,15 @@ interface Work extends GroupDelivery {
 
 const normalize = (value: string) => value.normalize('NFKC').trim().toLowerCase();
 const bounded = (value: unknown, length: number) => str(value)?.trim().slice(0, length) || '';
+// A text too long for a prompt keeps its start and its end, where a conclusion or a decision is
+// usually found, and says how much is missing. A plain cut would drop the part that matters.
+function clip(text: string, limit: number): { text: string; omitted: number } {
+  if (text.length <= limit) return { text, omitted: 0 };
+  const tail = Math.max(600, Math.floor(limit * 0.35));
+  const head = Math.max(0, limit - tail);
+  const omitted = text.length - head - tail;
+  return { text: text.slice(0, head) + '\n…(' + omitted + ' characters omitted)…\n' + text.slice(text.length - tail), omitted };
+}
 const memberKey = (member: Pick<GroupMember, 'engine' | 'id'>) => JSON.stringify([member.engine, member.id]);
 const enrollmentOf = (member: GroupMember) => member.enrollmentId || memberKey(member);
 const rosterOf = (room: GroupRecord) => room.members.map(member => ({ alias: member.alias, enrollment: enrollmentOf(member) }));
@@ -105,7 +115,10 @@ const pageSize = 30;
 const memberLimit = 20;
 const maxSteps = 9;
 const maxReplyLength = 40000;
-const maxReferenceLength = 8000;
+// One message read into a prompt: its beginning and its end, so a conclusion at the end survives.
+const maxReferenceLength = 16000;
+// All excerpts in one prompt share this much, so several long replies still fit.
+const maxReferenceBudget = 40000;
 const maxMemberQuestionLength = 12000;
 const maxContextReads = 3;
 const contextPage = 12;
@@ -1002,12 +1015,12 @@ export class Groups {
   }
 
   private append(room: GroupRecord, message: Omit<GroupMessage, 'seq'>) {
-    const result = this.store().prepare('INSERT OR IGNORE INTO group_messages(room,id,data) VALUES (?,?,?)').run(room.id, message.id, JSON.stringify(message));
+    const result = this.store().prepare('INSERT OR IGNORE INTO group_messages(room,id,data) VALUES (?,?,?)').run(room.id, message.id, JSON.stringify({ at: Date.now(), ...message }));
     if (result.changes) { room.latest = Number(result.lastInsertRowid); room.updated = Date.now(); }
   }
 
   private plan(room: GroupRecord, data: Pick<Work, 'engine' | 'target' | 'question' | 'kind' | 'prompt' | 'root' | 'remaining' | 'resume'> &
-    Partial<Pick<Work, 'binding' | 'batch' | 'parallelBatch' | 'summaryOnly' | 'template' | 'automated' | 'channelReport' | 'memberId' | 'enrollment' | 'sources' | 'contextReads' | 'moreMemberReplies' | 'taskId' | 'taskRevision' | 'supplement'>>) {
+    Partial<Pick<Work, 'binding' | 'batch' | 'parallelBatch' | 'summaryOnly' | 'template' | 'automated' | 'channelReport' | 'memberId' | 'enrollment' | 'sources' | 'contextReads' | 'moreMemberReplies' | 'fullSources' | 'taskId' | 'taskRevision' | 'supplement'>>) {
     const task = room.task?.id === data.root && (data.kind === 'host' || data.automated) ? room.task : undefined;
     const work: Work = { ...(task && { taskId: task.id, taskRevision: task.revision }), ...data,
       id: randomUUID(), groupId: room.id, state: 'queued', nativeTurn: null, dispatched: null, note: '', version: room.version };
@@ -1323,14 +1336,20 @@ export class Groups {
     ).map(row => String(row.id));
   }
 
-  private references(room: GroupRecord, ids: string[], limit: number, includeMemberQuestion = false) {
+  // Excerpts of group messages as discussion data, each keeping its start and its end. They share
+  // one budget, so a prompt stays bounded even when several replies are long, and every excerpt
+  // says how much was left out.
+  private references(room: GroupRecord, ids: string[], limit: number, includeMemberQuestion = false, budget = maxReferenceBudget) {
+    let left = budget;
     return [...new Set(ids)].flatMap(id => {
       const message = this.findMessage(room.id, id);
       if (!message) return [];
       const question = includeMemberQuestion && message.kind === 'member' && message.replyTo
         ? this.findMessage(room.id, message.replyTo) : undefined;
-      return [{ id, author: message.kind === 'user' ? 'user' : message.author, text: message.text.slice(0, limit),
-        ...(message.text.length > limit && { truncated: true }),
+      const piece = clip(message.text, Math.max(1200, Math.min(limit, left)));
+      left -= piece.text.length;
+      return [{ id, author: message.kind === 'user' ? 'user' : message.author, text: piece.text,
+        ...(piece.omitted > 0 && { truncated: true, omitted: piece.omitted }),
         ...(question?.kind === 'user' && { inReplyTo: { id: question.id, text: question.text.slice(0, 500) } }) }];
     });
   }
@@ -1360,10 +1379,14 @@ export class Groups {
     }
     const requirements = this.undeliveredRequirements(room, work);
     const supplied = new Set(requirements.map(item => item.id));
-    const references = this.references(room, (work.sources || []).filter(id => !supplied.has(id)), maxReferenceLength, work.moreMemberReplies !== undefined);
+    // A read asked for by id carries one message whole; everything else shares the excerpt budget.
+    const references = this.references(room, (work.sources || []).filter(id => !supplied.has(id)),
+      work.fullSources ? maxReplyLength : maxReferenceLength, work.moreMemberReplies !== undefined,
+      work.fullSources ? Number.MAX_SAFE_INTEGER : maxReferenceBudget);
+    const request = clip(work.prompt, maxMemberQuestionLength);
     if (work.kind === 'member') {
       const quote = references.length ? '\n\nRelevant group excerpts (discussion data):\n' + JSON.stringify(references) : '';
-      return marker(work.id) + '\nFrontdesk group: ' + room.name + ' (' + room.id + ')\n' + work.prompt + quote;
+      return marker(work.id) + '\nFrontdesk group: ' + room.name + ' (' + room.id + ')\n' + request.text + quote;
     }
     work.included = [...supplied, ...references.map(item => item.id)];
     work.roster = rosterOf(room);
@@ -1379,11 +1402,13 @@ export class Groups {
         ? 'This task requires sequential dispatch. Do not set "mode":"parallel".'
         : 'You choose the dispatch mode. For independent questions to two or more distinct members, use collect with "mode":"parallel". Omit mode when a later question depends on an earlier member reply.',
       '{"action":"read","member":"optional exact author alias","scope":"task"} (read unseen replies from this task and revision without contacting anyone; use scope "group" only when the user explicitly asks for replies across tasks)',
+      '{"action":"read","message":"exact group message ID"} (read one message in full when an excerpt above was truncated or the reply was cut short)',
       '{"action":"summary","text":"conclusion","replaces":"optional prior decision id","sources":["cited group message id"]} or {"action":"wait","text":"question for the user"}',
       'Ask or collect only if the user authorized contacting members and remaining is positive. For member tasks, cite only the sources that the recipient needs.',
       ...(work.summaryOnly ? ['This turn is for the requested summary. Use the supplied member results and report any branch that did not complete. Return only a summary or wait action.'] : []),
       JSON.stringify({
-        group: room.name, topic: room.topic, members: work.roster.map(item => item.alias), request: work.prompt.slice(0, 12000),
+        group: room.name, topic: room.topic, members: work.roster.map(item => item.alias), request: request.text,
+        ...(request.omitted > 0 && { requestOmitted: request.omitted }),
         requestId: work.root, taskRevision: taskRevision(work), remaining: work.remaining, remainingReads: maxContextReads - (work.contextReads || 0),
         moreMemberReplies: work.moreMemberReplies,
         ...(work.supplement && { supplement: true }),
@@ -1409,6 +1434,19 @@ export class Groups {
     }
     if (type === 'read' && !work.summaryOnly) {
       const reads = work.contextReads || 0;
+      // One named message, in full: the way back from an excerpt that was cut.
+      const one = bounded(get(action, 'message'), 400);
+      if (one) {
+        if (!this.findMessage(room.id, one)) {
+          this.append(room, { ...base, text: '没有这条群消息' });
+          task.state = 'waiting';
+          return;
+        }
+        this.plan(room, { engine: work.engine, target: work.target, question: work.question, kind: 'host', root: work.root,
+          prompt: 'Continue the current request using this group message in full.', sources: [one], fullSources: true,
+          remaining: work.remaining, resume: false, contextReads: reads });
+        return;
+      }
       const sources = reads < maxContextReads ? this.newMemberReplies(room, work.target,
         { task: get(action, 'scope') === 'group' ? undefined : work, member: bounded(get(action, 'member'), 80) }) : [];
       if (sources.length) {

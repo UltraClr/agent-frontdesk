@@ -2,7 +2,7 @@ import type { GroupDelivery, GroupDispatchStep, GroupEngine, GroupMember, GroupM
 import type { GroupMessagePage, GroupResults } from '../../shared/group-workflow.js';
 import { get, messageOf, str } from '../../shared/guards.js';
 import { answer, request } from './api.js';
-import { say, t } from './i18n.js';
+import { locale, say, t } from './i18n.js';
 import { character, escape, hydrateIcons, icon, markdown } from './renderers.js';
 import { GroupWorkflowDialog, receiptOutcomes } from './group-workflow.js';
 
@@ -29,6 +29,12 @@ const nativeLink = (engine: string, id: string, turn?: string) => '#' + [engine,
 const post = (body: unknown, method = 'POST') => ({ method, body: JSON.stringify(body) });
 const getLocal = (key: string) => { try { return localStorage.getItem(key); } catch { return null; } };
 const setLocal = (key: string, value: string) => { try { localStorage.setItem(key, value); } catch { /* A private browser can refuse storage. */ } };
+const atLabel = (at?: number) => {
+  if (!at) return '';
+  const date = new Date(at), time = date.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
+  return date.toDateString() === new Date().toDateString() ? time
+    : date.toLocaleDateString(locale, { month: 'numeric', day: 'numeric' }) + ' ' + time;
+};
 const memberOptions = (engine: string) => request<GroupMemberOptions>('/api/group-member-options/' + enc(engine));
 const projectSuggestions = (projects: GroupMemberOptions['projects']) => projects.map(({ cwd, name }) =>
   `<option value="${escape(cwd)}">${escape(name)}</option>`).join('');
@@ -206,6 +212,7 @@ export class GroupPanel {
   private before: number | null | undefined;
   private archive?: GroupMessagePage;
   private draft: Draft = { text: '', member: '', replyTo: '' };
+  private expanded = new Set<string>();
   private readonly list: HTMLElement;
   private readonly title: HTMLElement;
   private readonly topic: HTMLElement;
@@ -492,6 +499,7 @@ export class GroupPanel {
     const latest = this.archive ? `<button class="group-older" data-group-latest type="button">${icon('arrow-down')}${t('返回最新发言')}</button>` : '';
     this.timeline.innerHTML = (before ? `<button class="group-older" data-group-older type="button">${icon('history')}${t('查看更早发言')}</button>` : '')
       + rows + (this.archive ? latest : waiting) + empty;
+    this.clampMessages();
     this.renderTask(room);
     this.updateTaskAction();
     this.updateQuote();
@@ -502,6 +510,25 @@ export class GroupPanel {
     this.target = '';
     if (!this.archive) setLocal('frontdesk:group:read:' + room.id, String(room.latest));
     this.drawDirectory();
+  }
+
+  // A long reply is clamped with a fade and one control, so a single report does not push the rest
+  // of the discussion out of view. Which ones were opened is kept while the page is open.
+  private clampMessages() {
+    for (const body of this.timeline.querySelectorAll<HTMLElement>('.group-message > .markdown')) {
+      const id = body.closest<HTMLElement>('.group-message')?.dataset.messageId || '';
+      const full = body.scrollHeight;
+      if (full <= 520) continue;
+      const open = this.expanded.has(id);
+      body.classList.add('is-clamped');
+      if (open) body.classList.add('is-open');
+      const toggle = document.createElement('button');
+      toggle.type = 'button';
+      toggle.className = 'group-expand';
+      toggle.dataset.groupExpand = id;
+      toggle.textContent = open ? t('收起') : t('展开全文');
+      body.after(toggle);
+    }
   }
 
   private renderDelivery(room: GroupView, item: GroupDelivery, showRevision = false) {
@@ -655,7 +682,7 @@ export class GroupPanel {
       : message.kind === 'host' && this.room ? this.face(this.room.engine) : '';
     const sources = (message.sources || []).map((id, index) => `<a data-group-link href="#group/${enc(this.id)}/${enc(id)}">${t('依据')} ${index + 1}</a>`).join('');
     return `<article class="group-message" data-kind="${message.kind}" data-message-id="${escape(message.id)}">
-      <header>${face ? `<span class="group-message-face" aria-hidden="true">${face}</span>` : ''}<strong>${escape(author || t('群聊'))}</strong>${message.taskRevision && message.taskRevision > 1 ? `<span class="group-message-tag">${t('第 {n} 版', { n: message.taskRevision })}</span>` : ''}${message.decision ? `<span class="group-message-tag is-decision">${t('结论')}</span>` : ''}</header>
+      <header>${face ? `<span class="group-message-face" aria-hidden="true">${face}</span>` : ''}<strong>${escape(author || t('群聊'))}</strong>${message.at ? `<time class="group-message-time" datetime="${new Date(message.at).toISOString()}">${escape(atLabel(message.at))}</time>` : ''}${message.taskRevision && message.taskRevision > 1 ? `<span class="group-message-tag">${t('第 {n} 版', { n: message.taskRevision })}</span>` : ''}${message.decision ? `<span class="group-message-tag is-decision">${t('结论')}</span>` : ''}</header>
       ${reply ? `<blockquote>${escape(reply.text.slice(0, 150))}</blockquote>` : ''}
       <div class="markdown">${markdown(message.kind === 'notice' || !message.native && message.kind === 'member' ? say(message.text) : message.text)}</div>
       <footer>${sources}${message.replaces ? `<a data-group-link href="#group/${enc(this.id)}/${enc(message.replaces)}">${t('查看被取代的结论')}</a>` : ''}
@@ -718,6 +745,17 @@ export class GroupPanel {
   }
 
   private async action(event: MouseEvent) {
+    const expand = (event.target as Element | null)?.closest<HTMLElement>('[data-group-expand]');
+    if (expand) {
+      const body = expand.previousElementSibling as HTMLElement | null;
+      const id = expand.dataset.groupExpand || '';
+      if (body) {
+        const open = body.classList.toggle('is-open');
+        if (open) this.expanded.add(id); else this.expanded.delete(id);
+        expand.textContent = t(open ? '收起' : '展开全文');
+      }
+      return;
+    }
     const menu = this.panel.querySelector<HTMLDetailsElement>('.group-more');
     if (menu?.open && !(event.target as Element | null)?.closest('.group-more > summary')) {
       const restoreFocus = menu.contains(document.activeElement);
