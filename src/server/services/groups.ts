@@ -121,6 +121,8 @@ const maxReferenceLength = 16000;
 const maxReferenceBudget = 40000;
 const maxMemberQuestionLength = 12000;
 const maxContextReads = 3;
+// A delivery the desktop never confirmed and no run is holding any more: nothing was sent.
+const unconfirmedMs = 15 * 60_000;
 const contextPage = 12;
 const resumeAfterMembers = 'Continue the current request using the new results from your member tasks.';
 const hosted = (work: Pick<Work, 'kind' | 'automated'>) => work.kind === 'host' || work.automated === true;
@@ -1807,6 +1809,14 @@ export class Groups {
         if (work.state === 'queued' && room.paused) continue;
         const engine = this.host.engines.get(work.engine);
         if (!engine?.coordinator) continue;
+        // No turn was ever recorded and no run of ours holds it: after a restart that lost the run,
+        // or a run that ended before the desktop took the message, nothing was sent. Say so rather
+        // than waiting for a receipt that cannot arrive.
+        if (work.state === 'sent' && !work.nativeTurn && !work.creatingMember && work.dispatched &&
+          Date.now() - work.dispatched > unconfirmedMs && !this.runs.get(work.engine, work.target)) {
+          this.rejectUnsent(work.id, '桌面在十五分钟内没有确认这一轮；请先在桌面里确认这条消息没有发出，再重试投递');
+          continue;
+        }
         const member = work.memberId ? workMember(room, work) : undefined;
         if (member) {
           if (!member.sessionId) { await this.provisionMember(work, room, engine, member); continue; }

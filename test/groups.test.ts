@@ -803,6 +803,31 @@ test('after restart, only a proven unsent hosted delivery can be retried', async
   });
 });
 
+test('a delivery the desktop never confirmed is settled once no run holds it any more', async t => {
+  const fixture = setup(t);
+  let groups = await fixture.reopen();
+  const { id } = await fixture.create(fixture.codex, 'unconfirmed');
+  await groups.poll();
+  groups.send(id, { key: 'task', text: 'Review the draft' });
+  await groups.poll();
+  const first = must(fixture.sent[0]);
+  // The engine fails without naming a native turn and without saying it was not sent: uncertain.
+  first.emitter.emit('error', Object.assign(new Error('Transport closed'), { notSent: false }));
+  assert.equal(groups.progress(id)?.state, 'confirming');
+  groups = await fixture.reopen(true);
+  // No run holds it, and enough time has passed that the desktop would have recorded the turn.
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  t.mock.timers.tick(16 * 60_000);
+  await groups.poll(); await groups.poll();
+  const settled = must(groups.progress(id)?.deliveries[0]);
+  assert.equal(settled.state, 'blocked');
+  assert.match(must(settled.note), /十五分钟/);
+  // Only after that can it be sent again, and it says to look in the desktop first.
+  groups.retryDelivery(id, settled.id);
+  await groups.poll(); await groups.poll();
+  assert.equal(fixture.sent.length, 2);
+});
+
 test('task progress shows undispatched steps and replaces them with their actual receipts', async t => {
   for (const finish of ['completed', 'interrupted', 'cancelled'] as const) await t.test(finish, async t => {
     const fixture = setup(t);

@@ -62,6 +62,7 @@ const EN: Record<string, string> = {
   '成员创建设置': 'Member setup',
   '成员设置': 'Member settings',
   '没有这条群消息': 'No such group message',
+  '桌面在十五分钟内没有确认这一轮；请先在桌面里确认这条消息没有发出，再重试投递': "The desktop app didn't confirm this turn within fifteen minutes. Check that the message really didn't go out there, then retry the delivery.",
   '展开全文': 'Show the whole message',
   '保存后，这个成员从下一轮起改用这里的模型和推理强度，会话继续。': "Saved settings apply from this member's next turn; its chat carries on.",
   '管理成员': 'Manage members',
