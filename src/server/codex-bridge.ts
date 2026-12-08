@@ -824,7 +824,14 @@ class CodexBridge extends EventEmitter {
           if (!codexDesktop.unreached(err)) throw Object.assign(new Error(`没能让 Codex 桌面版开始这一轮（${messageOf(err)}），没有发送`), { terminal: true });
         }
       }
-      const queued = await this.send('thread/queue/add', { threadId, clientUserMessageId: randomUUID(), input: inputs });
+      let queued: unknown;
+      try { queued = await this.send('thread/queue/add', { threadId, clientUserMessageId: randomUUID(), input: inputs }); }
+      catch (err) {
+        // A rejection from the app-server means the submission was not taken; a timeout or a lost
+        // connection may have been, so only the rejection is called unsent.
+        if (errorField(err, 'transport') === true || errorField(err, 'code') === 'timeout') throw err;
+        throw Object.assign(new Error(messageOf(err)), { notSent: true });
+      }
       emitter.queuedId = get(queued, 'result', 'queuedSubmission', 'id');
       await this.wake(threadId);
       this.follow(threadId, { prompt, known, emitter, paused });
@@ -850,7 +857,7 @@ class CodexBridge extends EventEmitter {
   //     name, since the menu finds the chat by its name.
   // `held`: told when the desktop's window cannot be worked yet (a full-screen program in front), and the change waits for it.
   async pickInDesktop(thread: unknown, { model, reasoningEffort }: { model?: string | undefined; reasoningEffort?: string | undefined }, held?: () => void): Promise<void> {
-    const refuse = (message: string): never => { throw Object.assign(new Error(message), { terminal: true }); };
+    const refuse = (message: string): never => { throw Object.assign(new Error(message), { terminal: true, notSent: true }); };
     const threadId = text(get(thread, 'id'));
     const current = { model: text(get(thread, 'model')), effort: text(get(thread, 'reasoningEffort')) };
     const to = { model: model || current.model, effort: reasoningEffort || current.effort || null };
