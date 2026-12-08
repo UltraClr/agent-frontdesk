@@ -60,6 +60,8 @@ const EN: Record<string, string> = {
   '专用讨论目录': 'Dedicated discussion folder',
   '跟随桌面新会话': 'Use desktop new-chat settings', '跟随模型默认': 'Use model default',
   '成员创建设置': 'Member setup',
+  '成员设置': 'Member settings',
+  '保存后，这个成员从下一轮起改用这里的模型和推理强度，会话继续。': "Saved settings apply from this member's next turn; its chat carries on.",
   '管理成员': 'Manage members',
   '群成员': 'Group members',
   '移出群聊': 'Remove from group',

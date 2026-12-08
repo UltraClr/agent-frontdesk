@@ -461,7 +461,7 @@ export class GroupPanel {
           : `<button type="button" data-group-recipient="${escape(memberKey(member))}" class="group-member" title="${escape(description)}">${body}</button>`;
         const model = member.nativeSettings?.model ? `<small title="${escape(detail)}">${escape(member.nativeSettings.model)}</small>` : '';
         const edit = member.canEditSetup ? `<button type="button" class="icon-button" data-group-member-config="${escape(member.id)}"
-          title="${t('成员创建设置')}" aria-label="${t('成员创建设置')}">${icon('settings')}</button>` : '';
+          title="${t('成员设置')}" aria-label="${t('成员设置')}">${icon('settings')}</button>` : '';
         return model || edit ? `<div class="group-member-detail">${chip}${model}${edit}</div>` : chip;
       }).join('');
     const draftHost = room.canOpenHostDraft ? `<button type="button" data-group-prepare>${t('打开群主草稿')}</button>` : '';
@@ -887,11 +887,12 @@ export class GroupPanel {
     const dialog = this.dialog;
     dialog.setAttribute('aria-labelledby', 'group-config-title');
     dialog.innerHTML = `<div class="group-dialog-head"><span class="group-emblem">${this.face(member.engine)}</span>
-      <div><h2 id="group-config-title">${t('成员创建设置')}</h2><p>${escape(member.alias)} · ${escape(this.label(member.engine))}</p></div>
+      <div><h2 id="group-config-title">${t('成员设置')}</h2><p>${escape(member.alias)} · ${escape(this.label(member.engine))}</p></div>
       <button type="button" class="icon-button" data-group-dialog-close aria-label="${t('关闭')}">${icon('x')}</button></div>
       <form class="group-create-form">
         ${room.workspace ? `<small class="group-project-context">${t('群默认项目')} · ${escape(room.workspace)}</small>` : ''}
         <div data-edit-setup></div>
+        ${member.sessionId ? `<small class="group-project-context">${t('保存后，这个成员从下一轮起改用这里的模型和推理强度，会话继续。')}</small>` : ''}
         <div class="group-dialog-foot"><p role="status"></p><button type="button" data-group-dialog-close>${t('取消')}</button>
           <button type="submit" class="primary-button">${t('保存')}</button></div>
       </form>`;

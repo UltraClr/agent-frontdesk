@@ -585,8 +585,10 @@ export class Groups {
     const rows = this.store().prepare(`SELECT data FROM group_work WHERE room=? AND json_extract(data,'$.memberId')=?
       AND state IN ('sent','waiting','blocked')`).all(room.id, member.id);
     const works = rows.map(row => JSON.parse(String(row.data)) as Work);
-    if (works.some(work => !memberCreationRefused(work))) return false;
-    return !member.sessionId || works.some(work => work.initialMember);
+    // A member's model and effort may be changed whenever it is not working: the next turn
+    // carries them and the engine switches the chat it already has, so a chat that has started
+    // is no reason to lock its settings.
+    return !works.some(work => !memberCreationRefused(work));
   }
 
   async configureMember(id: string, memberId: string, args: unknown) {
@@ -1835,9 +1837,8 @@ export class Groups {
         const initialEffort = initialMember?.setup?.reasoningEffort;
         if (initialMember && (initialModel || initialEffort) && (!work.automated || work.version === room.version)) {
           try {
-            if (history.turns.length && initialModel && nativeSettings(history.session).model !== initialModel) {
-              throw new Error('成员会话已开始，请沿用桌面模型或打开原会话修改');
-            }
+            // A fresh chat takes its model before the first prompt. A chat that already ran is
+            // switched by the send below, so its model can be changed without starting another.
             if (!history.turns.length) {
               const checked = await this.checkModel(engine, initialMember.setup, initialMember.nativeSettings?.model);
               if (checked.model) await engine.coordinator.groupMember?.prepareModel?.(work.target, checked.model);
@@ -1850,13 +1851,16 @@ export class Groups {
         }
         if (!this.stopped && this.claimWork(work, initialMember, room.version)) {
           const workId = work.id;
-          // The model is applied at creation (or by prepareModel for a fresh chat), so an
-          // already configured first turn must not be reset. The configured effort is passed
-          // on the untouched first turn; later turns follow the chat's own desktop setting.
+          // A fresh chat was given its model above. Every later turn carries the member's own
+          // model and effort, so a change made after the chat started takes effect on the next
+          // turn: each engine switches the chat it has instead of needing another one.
           const freshFirstTurn = !!initialMember && !history.turns.length;
+          const configured = member?.setup;
+          const sendModel = configured?.model && Groups.words(configured.model) !== Groups.words(nativeSettings(history.session).model || '')
+            ? configured.model : model;
           this.runs.start(work.engine, work.target,
-            { prompt, model: initialModel ? undefined : model,
-              ...(freshFirstTurn && initialEffort ? { reasoningEffort: initialEffort } : {}), attachments: [] },
+            { prompt, model: freshFirstTurn ? undefined : sendModel,
+              ...(configured?.reasoningEffort ? { reasoningEffort: configured.reasoningEffort } : {}), attachments: [] },
             { origin: workId, onNotSent: reason => this.rejectUnsent(workId, reason) });
         }
       } catch { /* Leave ambiguous sends in the journal for native reconciliation. */ }

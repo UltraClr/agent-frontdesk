@@ -23,7 +23,7 @@ function setup(t: TestContext) {
   const file = path.join(directory, 'groups.sqlite'), host = new PluginHost();
   let runs = new RunService(host, new EventHub());
   const histories = new Map<string, History>(), reads: string[] = [], catalogs: string[] = [];
-  const sent: Array<{ target: string; prompt: string; emitter: EngineEvents }> = [];
+  const sent: Array<{ target: string; prompt: string; model?: string; effort?: string; emitter: EngineEvents }> = [];
   const reports: string[] = [], created: Array<{ engine: string; input: CreateInput }> = [];
   let groups: Groups;
   let count = 0;
@@ -53,7 +53,7 @@ function setup(t: TestContext) {
       },
       send(target, input) {
         const emitter = new EngineEvents();
-        sent.push({ target: id + ':' + target, prompt: input.prompt, emitter });
+        sent.push({ target: id + ':' + target, prompt: input.prompt, model: input.model, effort: input.reasoningEffort, emitter });
         return emitter;
       },
     };
@@ -473,7 +473,10 @@ test('dedicated group members inherit a project, apply explicit overrides, and p
   assert.equal(fixture.created[1]?.input.model, 'codex-model');
   const reviewer = must(groups.view(id).members[0]);
   assert.deepEqual(reviewer.nativeSettings, { cwd: workspace, model: 'codex-model' });
-  await assert.rejects(groups.configureMember(id, reviewer.id, {}), /无法修改/);
+  // Its chat has started, and its model can still be set again: the chat carries the next turn.
+  const reconfigured = await groups.configureMember(id, reviewer.id, { model: 'codex-model' });
+  assert.equal(must(reconfigured.members[0]).setup?.model, 'codex-model');
+  assert.equal(must(reconfigured.members[0]).sessionId, reviewer.sessionId, 'the same chat stays');
   groups.send(id, { key: 'two', member: 'Discussion', text: 'Discuss independently' });
   await groups.poll(); await groups.poll();
   assert.match(must(fixture.created[2]?.input.cwd), /group-members/);
@@ -1152,6 +1155,37 @@ test('a member model that only lost its provider prefix is taken as the same mod
   await assert.rejects(groups.create(fixture.codex, { key: 'two', name: 'Two', workspace, members: [
     { engine: 'codex', newSession: true, alias: 'Worker', setup: { model: 'gpt-6.2-sol' } },
   ] }), /所选模型当前不可用/);
+});
+
+test('a member that already ran takes a new model on its next turn, without starting another chat', async t => {
+  const fixture = setup(t);
+  const groups = await fixture.reopen();
+  const workspace = path.join(fixture.directory, 'real-project');
+  fs.mkdirSync(workspace);
+  fixture.codex.coordinator!.groupProject = true;
+  fixture.codex.projects = () => [{ id: 'host-project', name: 'Hosts', cwd: groups.directory(fixture.codex) }, { id: 'real', name: 'Project', cwd: workspace }];
+  fixture.codex.models = () => [
+    { id: 'MODEL_ONE', name: 'One', reasoningEfforts: ['low', 'high'], defaultReasoningEffort: 'high' },
+    { id: 'MODEL_TWO', name: 'Two', reasoningEfforts: ['low', 'high'], defaultReasoningEffort: 'high' },
+  ];
+  const { id } = await groups.create(fixture.codex, { key: 'change', name: 'Change', workspace, members: [
+    { engine: 'codex', newSession: true, alias: 'Worker', setup: { model: 'MODEL_ONE' } },
+  ] });
+  await groups.poll();
+  groups.send(id, { key: 'one', member: 'Worker', text: 'First' });
+  await groups.poll(); await groups.poll();
+  const member = must(groups.view(id).members[0]);
+  // A started chat is no longer a reason to lock the member's settings.
+  assert.equal(member.canEditSetup, true);
+  await groups.configureMember(id, member.id, { model: 'MODEL_TWO', reasoningEffort: 'low' });
+  assert.equal(must(groups.view(id).members[0]).setup?.model, 'MODEL_TWO');
+  groups.send(id, { key: 'two', member: 'Worker', text: 'Second' });
+  await groups.poll(); await groups.poll();
+  const turn = must(fixture.sent.filter(item => item.target === 'codex:' + member.sessionId).at(-1));
+  // The next turn is sent with the new choice; the chat it already had carries it.
+  assert.equal(turn.model, 'MODEL_TWO');
+  assert.equal(turn.effort, 'low');
+  assert.equal(fixture.created.length, 2);
 });
 
 test('a blank-chat engine applies the selected model before the first prompt in a shared project', async t => {
