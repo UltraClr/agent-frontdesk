@@ -254,7 +254,7 @@ export class GroupPanel {
       <section class="group-messages" aria-label="${t('群聊')}" tabindex="0"></section>
       <form class="group-composer">
         <div class="group-quote" hidden></div>
-        <textarea required maxlength="12000" aria-label="${t('发送群消息')}" placeholder="${t('发送群消息')}"></textarea>
+        <textarea required maxlength="12000" aria-label="${t('发送群消息')}" placeholder="${t('发送群消息')}" title="${t('Enter 发送 · Shift Enter 换行')}"></textarea>
         <div class="group-composer-toolbar">
           <label><span>${t('发送给')}</span><span class="group-select">${icon('at-sign')}<select aria-label="${t('收件人')}"></select>${icon('chevron-down')}</span></label>
           <label data-group-task-action hidden><span>${t('任务操作')}</span><span class="group-select"><select aria-label="${t('任务操作')}"></select>${icon('chevron-down')}</span></label>
@@ -303,6 +303,13 @@ export class GroupPanel {
       menu.querySelector('summary')?.focus();
     });
     this.input.addEventListener('input', () => { this.draft.key = undefined; this.save(); });
+    // Enter sends, as in the main composer; Shift+Enter keeps a new line. An Enter that belongs to
+    // an input method (picking a candidate) is the input method's, never a send.
+    this.input.addEventListener('keydown', event => {
+      if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229) return;
+      event.preventDefault();
+      void this.send();
+    });
     this.receiver.addEventListener('change', () => this.changeRecipient());
     this.dispatchMode.addEventListener('change', () => {
       this.draft.allowParallel = this.dispatchMode.value === 'serial' ? false : undefined;
