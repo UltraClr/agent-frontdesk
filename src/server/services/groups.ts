@@ -1653,6 +1653,22 @@ export class Groups {
     } catch (error) { console.error('Frontdesk 群聊回执无法保存', messageOf(error)); }
   }
 
+  // A delivery the console could not finish on its own: it stops waiting and says why, so it can be
+  // sent again. Only a delivery still waiting to be confirmed is settled.
+  private settleDelivery(work: Work, note: string) {
+    try {
+      this.transaction(() => {
+        const live = this.activeWork(work.id);
+        if (live?.state !== 'sent') return;
+        const room = this.record(live.groupId);
+        live.state = 'blocked';
+        live.note = note.slice(0, 4000);
+        this.updateWork(live);
+        this.setRoom(room);
+      });
+    } catch (error) { console.error('Frontdesk 群聊回执无法保存', messageOf(error)); }
+  }
+
   private async bindMember(work: Work, engine: Engine, cwd?: string, privateFolder = false) {
     const adapter = engine.coordinator!;
     const requiresPrompt = !!engine.capabilities.createRequiresPrompt;
@@ -1845,6 +1861,15 @@ export class Groups {
         if (work.state !== 'queued') {
           const { id, nativeTurn } = work;
           const turn = history.turns.find(turn => (!nativeTurn || turn.id === nativeTurn) && promptStarts(turn.userPrompt, marker(id)));
+          // A confirmed turn that never ended, with no run of ours holding it and a chat sitting idle:
+          // the process that ran it is gone (a restart ends the console's own CLI turn). After the
+          // window, say it was interrupted instead of waiting for an end that will not come.
+          if (turn && work.awaitingOutcome && !terminal(turn) && turn.completedAt == null &&
+            !this.runs.get(work.engine, work.target) && !sessionBusy(history) &&
+            work.dispatched && Date.now() - work.dispatched > unconfirmedMs) {
+            this.settleDelivery(work, '这一轮没有留下结束记录（可能被中断），可以重试');
+            continue;
+          }
           // Only an explicit, correlated native record can confirm a message.
           if (turn) this.acceptReceipt(work, turn,
             turn !== history.turns.at(-1) || (history.session.status === 'idle' && !sessionBusy(history)),

@@ -828,6 +828,27 @@ test('a delivery the desktop never confirmed is settled once no run holds it any
   assert.equal(fixture.sent.length, 2);
 });
 
+test('a confirmed turn left without an end record after a restart is settled as interrupted', async t => {
+  const fixture = setup(t);
+  let groups = await fixture.reopen();
+  const { id } = await fixture.create(fixture.codex, 'killed');
+  await groups.poll();
+  groups.send(id, { key: 'task', text: 'A long task' });
+  await groups.poll();
+  const first = must(fixture.sent[0]);
+  // The turn starts and is confirmed, but the process that ran it never writes an end record.
+  must(fixture.histories.get(first.target)).turns.push(new UnifiedTurn({ id: 'native-1', userPrompt: first.prompt, status: 'unknown' }));
+  await groups.poll(); await groups.poll();
+  assert.equal(must(groups.progress(id)?.deliveries[0]).awaitingOutcome, true);
+  groups = await fixture.reopen(true);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  t.mock.timers.tick(16 * 60_000);
+  await groups.poll(); await groups.poll();
+  const settled = must(groups.progress(id)?.deliveries[0]);
+  assert.equal(settled.state, 'blocked');
+  assert.match(must(settled.note), /中断/);
+});
+
 test('task progress shows undispatched steps and replaces them with their actual receipts', async t => {
   for (const finish of ['completed', 'interrupted', 'cancelled'] as const) await t.test(finish, async t => {
     const fixture = setup(t);
