@@ -66,6 +66,8 @@ interface Work extends GroupDelivery {
   contextReads?: number;
   moreMemberReplies?: boolean;
   fullSources?: boolean;
+  /** Turns an earlier attempt of this delivery started, which its marker would otherwise match again. */
+  ignoredTurns?: string[];
   supplement?: boolean;
   automated?: boolean;
   channelReport?: string;
@@ -941,6 +943,12 @@ export class Groups {
         this.setRoom(room);
         return;
       }
+      // The turn the last attempt started carries this delivery's marker too, so it would be taken
+      // as the answer to the new attempt. Its id is remembered and skipped; only a turn started
+      // after this retry can answer.
+      if (work.nativeTurn) work.ignoredTurns = [...(work.ignoredTurns || []).filter(id => id !== work.nativeTurn), work.nativeTurn].slice(-8);
+      work.nativeTurn = null;
+      delete work.awaitingOutcome;
       work.state = 'queued';
       work.dispatched = null;
       work.note = '';
@@ -1828,7 +1836,7 @@ export class Groups {
         // No turn was ever recorded and no run of ours holds it: after a restart that lost the run,
         // or a run that ended before the desktop took the message, nothing was sent. Say so rather
         // than waiting for a receipt that cannot arrive.
-        if (work.state === 'sent' && !work.nativeTurn && !work.creatingMember && work.dispatched &&
+        if (work.state === 'sent' && !work.nativeTurn && !work.awaitingOutcome && !work.creatingMember && work.dispatched &&
           Date.now() - work.dispatched > unconfirmedMs && !this.runs.get(work.engine, work.target)) {
           this.rejectUnsent(work.id, '桌面在十五分钟内没有确认这一轮；请先在桌面里确认这条消息没有发出，再重试投递');
           continue;
@@ -1860,7 +1868,8 @@ export class Groups {
         }
         if (work.state !== 'queued') {
           const { id, nativeTurn } = work;
-          const turn = history.turns.find(turn => (!nativeTurn || turn.id === nativeTurn) && promptStarts(turn.userPrompt, marker(id)));
+          const ignored = work.ignoredTurns || [];
+          const turn = history.turns.find(turn => !ignored.includes(turn.id) && (!nativeTurn || turn.id === nativeTurn) && promptStarts(turn.userPrompt, marker(id)));
           // A confirmed turn that never ended, with no run of ours holding it and a chat sitting idle:
           // the process that ran it is gone (a restart ends the console's own CLI turn). After the
           // window, say it was interrupted instead of waiting for an end that will not come.

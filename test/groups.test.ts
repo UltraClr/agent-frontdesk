@@ -849,6 +849,35 @@ test('a confirmed turn left without an end record after a restart is settled as 
   assert.match(must(settled.note), /中断/);
 });
 
+test('a retried delivery follows the turn the retry started, not the one it replaced', async t => {
+  const fixture = setup(t);
+  let groups = await fixture.reopen();
+  const { id } = await fixture.create(fixture.codex, 'retry-turn');
+  await groups.poll();
+  groups.send(id, { key: 'task', text: 'A long task' });
+  await groups.poll();
+  const first = must(fixture.sent[0]);
+  const history = must(fixture.histories.get(first.target));
+  // The first attempt's turn carries the marker, ends with a useless line, and never confirms.
+  history.turns.push(new UnifiedTurn({ id: 'native-1', userPrompt: first.prompt, status: 'unknown' }));
+  await groups.poll(); await groups.poll();
+  groups = await fixture.reopen(true);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  t.mock.timers.tick(16 * 60_000);
+  await groups.poll(); await groups.poll();
+  const stuck = must(groups.view(id).deliveries.find(delivery => delivery.engine === 'codex'));
+  assert.equal(stuck.state, 'blocked');
+  groups.retryDelivery(id, stuck.id);
+  await groups.poll(); await groups.poll();
+  // The retry sends the same marker again; the new turn is the one that answers.
+  history.turns.push(new UnifiedTurn({ id: 'native-2', userPrompt: first.prompt, assistantReply: 'The real answer',
+    status: 'completed', statusEvidence: 'native', completedAt: Date.now() }));
+  await groups.poll(); await groups.poll();
+  const reply = must(groups.view(id).messages.find(message => message.kind === 'host'));
+  assert.equal(reply.text, 'The real answer');
+  assert.equal(must(reply.native).turn, 'native-2');
+});
+
 test('task progress shows undispatched steps and replaces them with their actual receipts', async t => {
   for (const finish of ['completed', 'interrupted', 'cancelled'] as const) await t.test(finish, async t => {
     const fixture = setup(t);
