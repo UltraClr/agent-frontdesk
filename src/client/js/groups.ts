@@ -504,6 +504,13 @@ export class GroupPanel {
     const waiting = room.deliveries.filter(item => !room.task || item.taskId !== room.task.id).map(item => this.renderDelivery(room, item)).join('');
     const empty = !rows && !waiting && room.state === 'ready' ? `<div class="group-empty">${icon('messages-square')}<h2>${t('开始讨论')}</h2><p>${t('可以请群主组织讨论，也可以直接给某个成员发消息。')}</p></div>` : '';
     const latest = this.archive ? `<button class="group-older" data-group-latest type="button">${icon('arrow-down')}${t('返回最新发言')}</button>` : '';
+    // The list is rebuilt on every change, and a rebuilt list starts at its top: keep the message
+    // the person is looking at where it was, so new arrivals do not pull them back up the history.
+    const edge = this.timeline.getBoundingClientRect().top;
+    const looking = first || this.target || follow ? undefined
+      : Array.from(this.timeline.querySelectorAll<HTMLElement>('[data-message-id]')).find(node => node.getBoundingClientRect().bottom > edge);
+    const keepId = looking?.dataset['messageId'] || '';
+    const keepOffset = looking ? looking.getBoundingClientRect().top - edge : 0;
     this.timeline.innerHTML = (before ? `<button class="group-older" data-group-older type="button">${icon('history')}${t('查看更早发言')}</button>` : '')
       + rows + (this.archive ? latest : waiting) + empty;
     this.clampMessages();
@@ -514,6 +521,10 @@ export class GroupPanel {
     const anchor = this.target && this.timeline.querySelector(`[data-message-id="${CSS.escape(this.target)}"]`);
     if (anchor) anchor.scrollIntoView({ block: 'center' });
     else if (follow) this.timeline.scrollTop = this.timeline.scrollHeight;
+    else if (keepId) {
+      const kept = this.timeline.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(keepId)}"]`);
+      if (kept) this.timeline.scrollTop += kept.getBoundingClientRect().top - this.timeline.getBoundingClientRect().top - keepOffset;
+    }
     this.target = '';
     if (!this.archive) setLocal('frontdesk:group:read:' + room.id, String(room.latest));
     this.drawDirectory();
