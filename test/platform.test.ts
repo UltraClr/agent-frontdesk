@@ -9,7 +9,8 @@ import {
   agentapiCommand, antigravityApp, antigravityIconFile, appAsar, appIconFile, bundledCodexCli, claudeCliIn, claudeDesktopHome, findExecutable,
   helperCacheDir, installedClaudeCli, linkCommand, openLink, packageRoot, setPackageLookup, PACKAGES,
 } from '../src/server/services/desktop-places.js';
-import { readAppIcon } from '../src/server/services/app-assets.js';
+import { readAppIcon, readAsarFile } from '../src/server/services/app-assets.js';
+import { spriteSheet } from '../src/server/plugins/codex.plugin.js';
 import * as codexDesktop from '../src/server/codex-desktop.js';
 
 const temp = (): string => fs.mkdtempSync(path.join(os.tmpdir(), 'frontdesk-places-'));
@@ -318,4 +319,33 @@ test('A command with no run of its own waits out an exclusive full-screen progra
 test('Sending through a desktop window says it takes the focus on Windows: every message of a chat mode', async () => {
   const { CHAT_CAPABILITIES } = await import('../src/server/services/desktop-chat.js');
   assert.equal(CHAT_CAPABILITIES.takesFocus, process.platform === 'win32');
+});
+
+// An asar archive holding these files, flat under the folders their names give.
+function asar(file: string, files: Record<string, Buffer>): void {
+  interface Node { files: Record<string, Node | { size: number; offset: string }> }
+  const root: Node = { files: {} }; let offset = 0;
+  for (const [name, data] of Object.entries(files)) {
+    const parts = name.split('/').filter(Boolean); let at = root;
+    for (const part of parts.slice(0, -1)) { const next = at.files[part]; at = next && 'files' in next ? next : (at.files[part] = { files: {} }); }
+    at.files[parts.at(-1) || ''] = { size: data.length, offset: String(offset) }; offset += data.length;
+  }
+  const header = Buffer.from(JSON.stringify(root)), prefix = Buffer.alloc(16);
+  prefix.writeUInt32LE(4, 0); prefix.writeUInt32LE(header.length + 8, 4); prefix.writeUInt32LE(header.length + 4, 8); prefix.writeUInt32LE(header.length, 12);
+  fs.writeFileSync(file, Buffer.concat([prefix, header, ...Object.values(files)]));
+}
+
+test("Codex's character is found where the app keeps its page's files: in app.asar, or in webview.asar beside it, the whole sheet", (t) => {
+  const dir = temp(); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const whole = Buffer.alloc(900, 7), firstRow = Buffer.alloc(90, 3), app = path.join(dir, 'app.asar');
+  // An older build: the page's files, the sheet among them, are in app.asar.
+  asar(app, { '/package.json': Buffer.from('{}'), '/webview/assets/codex-spritesheet-v5.0a1b2c3d4e.webp': whole });
+  assert.deepEqual(spriteSheet(app), whole);
+  // Since 2026-12: app.asar has no page files; webview.asar has the sheet, and a first-row copy of it listed first.
+  asar(app, { '/package.json': Buffer.from('{}') });
+  assert.equal(spriteSheet(app), null);
+  asar(path.join(dir, 'webview.asar'), { '/webview/assets/codex-spritesheet-v6.59d075459c.webp': firstRow, '/webview/assets/codex-spritesheet-v6.922b99db4b.webp': whole, '/webview/assets/rocky-spritesheet-v5.03e1d8b0f2.webp': Buffer.alloc(2000, 1) });
+  assert.deepEqual(spriteSheet(app), whole);
+  assert.deepEqual(readAsarFile(path.join(dir, 'webview.asar'), /codex-spritesheet/)?.data, firstRow); // without `largest`, the first
+  assert.equal(spriteSheet(path.join(dir, 'nowhere', 'app.asar')), null);
 });

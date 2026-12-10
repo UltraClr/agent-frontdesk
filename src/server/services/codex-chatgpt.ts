@@ -1,7 +1,7 @@
-import fs from 'node:fs';
 import path from 'node:path';
 import { readSqlite } from './sqlite-reader.js';
-import { bag, get, list, parseJson } from '../../shared/guards.js';
+import { bag, get, list } from '../../shared/guards.js';
+import { CodexGlobalStateFile } from './codex-global-state.js';
 
 export interface ChatgptProject { id: string; name: string; cwd: string }
 // A type alias (not an interface), so it is readable as a ChatMode chat (which allows more fields).
@@ -12,15 +12,15 @@ export type ChatgptConversation = { id: string; title: string; updatedAt: string
 //   sqlite/codex.db  local_thread_catalog   every conversation the sidebar lists, local threads
 //                                           (host "local") and ChatGPT ones (host "chatgpt:…"),
 //                                           with title and recency: "Recents", newest first
-//   .codex-global-state.json                the ChatGPT projects (chatgpt-sidebar-state-v2), the
+//   its own state (codex-global-state.ts)   the ChatGPT projects (chatgpt-sidebar-state-v2), the
 //                                           Codex projects (local-projects) and the order the
 //                                           mode lists both in (unified-sidebar-project-order-v1)
 // Only those keys are read. The ChatGPT conversations' messages are not on disk in readable form.
 class CodexChatgpt {
-  db: string; stateFile: string; state: { stamp: string; value: { projects: ChatgptProject[] } };
+  db: string; source: CodexGlobalStateFile; state: { stamp: string; value: { projects: ChatgptProject[] } };
   constructor({ codexHome }: { codexHome: string }) {
     this.db = path.join(codexHome, 'sqlite', 'codex.db');
-    this.stateFile = path.join(codexHome, '.codex-global-state.json');
+    this.source = new CodexGlobalStateFile({ codexHome, global: ['local-projects'], atoms: ['chatgpt-sidebar-state-v2', 'chatgpt-sidebar-state-v1', 'unified-sidebar-project-order-v1'] });
     this.state = { stamp: '', value: { projects: [] } };
   }
   // (A read that fails, while the desktop is writing the file, answers what the last one read:
@@ -33,12 +33,10 @@ class CodexChatgpt {
   }
   projects(): ChatgptProject[] {
     try {
-      const stat = fs.statSync(this.stateFile), stamp = `${stat.mtimeMs}:${stat.size}`;
+      const stamp = this.source.stamp();
       if (stamp === this.state.stamp) return this.state.value.projects;
-      // The desktop's state file: only the keys named above are read, each narrowed where it is read.
-      const raw = bag(parseJson(fs.readFileSync(this.stateFile, 'utf8'))) || {};
-      const atoms: Record<string, unknown> = { ...bag(raw['electron-persisted-atom-state']) };
-      for (const [key, value] of Object.entries(raw)) if (key.startsWith('electron-owner-atoms') && value && typeof value === 'object') Object.assign(atoms, value);
+      // The desktop's state: only the keys named above are read, each narrowed where it is read.
+      const { global: raw, atoms } = this.source.read();
       const chatgpt = new Map<string, { name: string; cwd: string }>();
       for (const account of Object.values(bag(atoms['chatgpt-sidebar-state-v2'] || atoms['chatgpt-sidebar-state-v1']) || {})) for (const project of list(get(account, 'projects') || [])) if (get(project, 'id')) chatgpt.set(`chatgpt:project:${get(project, 'id')}`, { name: String(get(project, 'name') || ''), cwd: '' });
       const local = new Map(Object.entries(bag(raw['local-projects']) || {}).map(([id, project]) => [`codex:project:${id}`, { name: String(get(project, 'name') || ''), cwd: String(get(project, 'rootPaths', 0) || '') }]));

@@ -778,6 +778,9 @@ test('Antigravity excludes CLI/subagent rows and groups worktrees under their ma
   ins.run('cli-1', 'CLI subagent', '', '2026-11-18T02:00:00Z', uri(repo), 0, 0, '', 2, '', -1, 0, 'CORTEX_TRAJECTORY_SOURCE_CLI', 'default-cli-project', '', '');
   ins.run('sub-1', 'Nested agent', '', '2026-11-18T02:00:00Z', uri(repo), 0, 0, '', 2, '', -1, 0, '', 'proj-1', 'main-1', 'reviewer');
   ins.run('probe-1', 'Unindexed probe', '', '2026-11-18T02:00:00Z', uri(repo), 0, 0, '', 0, '', -1, 0, '', '', '', '');
+  // Typed into, though the desktop recorded no index for that input: the desktop lists it.
+  ins.run('typed-1', 'Asked without an index', '', '2026-11-17T02:00:00Z', '[]', 0, 0, '', 24, '2026-11-17T01:59:00Z', -1, 0, '', '', '', '');
+  ins.run('untyped-1', 'Opened and left', '', '2026-11-17T03:00:00Z', '[]', 0, 0, '', 0, '0001-01-01 00:00:00+00:00', -1, 0, '', '', '', '');
   ins.run('arch-1', 'Archived review', '', '2026-11-18T02:00:00Z', uri(repo), 0, 0, '', 5, '2026-11-18T02:00:00Z', 1, 0, '', 'proj-1', '', '');
   insFts.run('arch-1', 0, 0);
   insFts.run('arch-1', -1, 1);
@@ -787,7 +790,7 @@ test('Antigravity excludes CLI/subagent rows and groups worktrees under their ma
   const bridge = new AntigravityBridge({ agyHome: dir, agentapiBin: '/bin/false', catalogs: {} }, { ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:9', ANTIGRAVITY_CSRF_TOKEN: 'csrf' });
   t.after(() => bridge.dispose());
   const list = await bridge.listConversations();
-  assert.deepEqual(list.map(item => item.id), ['main-1']);
+  assert.deepEqual(list.map(item => item.id), ['main-1', 'typed-1']);
   assert.deepEqual(list[0]?.metadata.group, {
     id: `repo:${repo.replace(/\\/g, '/').replace(/^([A-Z]):/, (_, d: string) => `${d.toLowerCase()}:`)}`,
     name: 'main-repo',

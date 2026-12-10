@@ -1,34 +1,50 @@
-import fs from 'node:fs';
-import path from 'node:path';
-import { bag, get, list, parseJson } from '../../shared/guards.js';
+import { bag, get, list } from '../../shared/guards.js';
+import { CodexGlobalStateFile } from './codex-global-state.js';
 
 export interface CodexProject { id: string; name: string; roots: string[]; position: number; legacyId: string; pinned?: boolean }
 interface DesktopProjects { pinnedThreads: Map<string, number>; pinnedProjects: unknown[]; assignments: Map<string, string>; projectless: Set<unknown>; order: unknown[]; legacy: Map<string, unknown> }
 
 // Which project a Codex thread belongs to, as the Codex desktop app shows it.
 // The project list comes from the app-server (project/list). Until the desktop app has moved
-// its thread assignments there, they live in its own state file, which is read here (read-only,
-// only the project keys below): thread → project, the threads that belong to no project, and
-// the order the sidebar lists projects in.
+// its thread assignments there, they live in its own state (codex-global-state.ts), which is read
+// here (read-only, only the project keys below): thread → project, the threads that belong to no
+// project, and the order the sidebar lists projects in.
 class CodexProjects {
-  file: string; stamp: string; state: DesktopProjects;
-  constructor({ codexHome }: { codexHome: string }) { this.file = path.join(codexHome, '.codex-global-state.json'); this.stamp = ''; this.state = this.empty(); }
-  empty(): DesktopProjects { return { pinnedThreads: new Map(), pinnedProjects: [], assignments: new Map(), projectless: new Set(), order: [], legacy: new Map() }; }
-  desktop(): DesktopProjects {
+  source: CodexGlobalStateFile; stamp: string; state: DesktopProjects;
+  constructor({ codexHome }: { codexHome: string }) {
+    this.source = new CodexGlobalStateFile({ codexHome,
+      global: ['app-server-project-id-by-legacy-project-id-by-host', 'thread-project-assignments', 'projectless-thread-ids', 'project-order', 'local-projects',
+        'pinned-thread-ids', 'pinned-project-ids'],
+      atoms: ['unified-sidebar-project-order-v1'] });
+    this.stamp = ''; this.state = this.empty();
+  }
+  empty(): DesktopProjects { return { pinnedThreads: new Map(), pinnedProjects: [], assignments: new Map(), projectless: new Set(), order: [], legacy: new Map() }; }  desktop(): DesktopProjects {
     try {
-      const stat = fs.statSync(this.file), stamp = `${stat.mtimeMs}:${stat.size}`;
+      const stamp = this.source.stamp();
       if (stamp === this.stamp) return this.state;
-      // The desktop's state file, narrowed key by key (only the project keys are read).
-      const raw = bag(parseJson(fs.readFileSync(this.file, 'utf8'))) || {};
+      // The desktop's state, narrowed key by key (only the project keys are read).
+      const { global: raw, atoms } = this.source.read();
       const state = this.empty();
       for (const map of Object.values(bag(raw['app-server-project-id-by-legacy-project-id-by-host']) || {})) for (const [legacy, id] of Object.entries(bag(map) || {})) state.legacy.set(legacy, id);
       for (const [thread, entry] of Object.entries(bag(raw['thread-project-assignments']) || {})) { const projectId = get(entry, 'projectId'); if (projectId) state.assignments.set(thread, String(projectId)); }
       for (const thread of list(raw['projectless-thread-ids'])) state.projectless.add(thread);
       list(raw['pinned-thread-ids']).forEach((id, index) => { if (typeof id === 'string') state.pinnedThreads.set(id, index); });
       state.pinnedProjects = list(raw['pinned-project-ids']);
-      state.order = list(raw['project-order']);
-      this.stamp = stamp; this.state = state;
-    } catch { /* No desktop app (CLI only), or the file is mid-write: keep what was read last. */ }
+      // The sidebar's order. Both of the app's modes now list projects in one order of their own
+      // (unified-sidebar-project-order-v1: "codex:project:<id>", and a project backed by a ChatGPT
+      // one, like "network", once, as "chatgpt:project:<its id>", which local-projects names).
+      // project-order, the older list, no longer says where such a project sits: it is the order
+      // only for an app that has no unified one. (Seen 2026-12-09: "network", in the unified order
+      // second and missing from project-order, is second in the Codex mode's sidebar.)
+      const backed = new Map<string, string>();
+      for (const [id, project] of Object.entries(bag(raw['local-projects']) || {})) { const backing = get(project, 'chatGptBacking', 'projectId'); if (backing) backed.set(String(backing), id); }
+      const unified = list(atoms['unified-sidebar-project-order-v1']).flatMap((key): string[] => {
+        const [, kind, id] = /^(codex|chatgpt):project:(.+)$/.exec(String(key)) || [];
+        const local = kind === 'codex' ? id : kind === 'chatgpt' && id ? backed.get(id) : undefined;
+        return local ? [local] : [];
+      });
+      state.order = unified.length ? unified : list(raw['project-order']);      this.stamp = stamp; this.state = state;
+    } catch { /* No desktop app (CLI only), or the state is mid-write: keep what was read last. */ }
     return this.state;
   }
   // rows: project/list data. Returns the projects in the desktop's order and resolve(thread).

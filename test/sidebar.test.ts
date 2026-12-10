@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import { CodexBridge } from '../src/server/codex-bridge.js';
 import { CodexProjects } from '../src/server/services/codex-projects.js';
+import { CodexChatgpt } from '../src/server/services/codex-chatgpt.js';
+import sqlite from 'node:sqlite';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -135,6 +137,48 @@ test('Codex threads resolve to the desktop project, a project root, or no projec
   assert.equal(disks.resolve({ id: 'u1', cwd: '/elsewhere' }), null);
   assert.equal(disks.resolve({ id: 'u2', cwd: 'd:/af/codex-test/src' })?.name, 'win');
   assert.equal(disks.resolve({ id: 'u3', cwd: 'D:\\af\\codex-testing' }), null);
+});
+
+test("Codex's state is read from the SQLite table the desktop keeps now, and its JSON file only while that is the newer", (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-home-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  // The JSON file the app left behind: one assignment short, and an order without "net".
+  fs.writeFileSync(path.join(home, '.codex-global-state.json'), JSON.stringify({ 'thread-project-assignments': { t1: { projectId: 'L1' } }, 'project-order': ['L1', 'L3'] }));
+  const rows = [
+    { id: 'P1', name: 'one', position: 0, roots: [{ path: '/w/one' }], metadata: { 'codex.localProjectId': 'L1' } },
+    { id: 'P2', name: 'net', position: 1, roots: [{ path: '/w/net' }], metadata: { 'codex.localProjectId': 'L2' } },
+    { id: 'P3', name: 'three', position: 2, roots: [{ path: '/w/three' }], metadata: { 'codex.localProjectId': 'L3' } },
+  ];
+  const projects = new CodexProjects({ codexHome: home });
+  assert.deepEqual(projects.index(rows).projects.map(item => item.name), ['net', 'one', 'three']); // from the JSON file: "net" is not ordered yet
+  const db = new sqlite.DatabaseSync(path.join(home, '.codex-global-state.sqlite'));
+  db.exec('CREATE TABLE settings (scope TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (scope, key)) WITHOUT ROWID');
+  const set = db.prepare('INSERT INTO settings VALUES (?, ?, ?)');
+  const owner = 'electron-owner-atoms:abc';
+  set.run('global', 'thread-project-assignments', JSON.stringify({ t1: { projectId: 'L1' }, t2: { projectId: 'L3' } }));
+  set.run('global', 'projectless-thread-ids', JSON.stringify(['t3']));
+  set.run('global', 'project-order', JSON.stringify(['L1', 'L3']));
+  set.run('global', 'local-projects', JSON.stringify({ L1: { name: 'one', rootPaths: ['/w/one'] }, L2: { name: 'net', rootPaths: ['/w/net'], chatGptBacking: { projectId: 'g-p-net' } }, L3: { name: 'three', rootPaths: ['/w/three'] } }));
+  set.run('global', 'prompt-history', 'not json, and never asked for');
+  set.run('atom', 'unified-sidebar-project-order-v1', JSON.stringify(['codex:project:L3']));
+  // The sidebar's one order: "net" where its ChatGPT project stands, between the other two.
+  set.run(owner, 'unified-sidebar-project-order-v1', JSON.stringify(['codex:project:L1', 'chatgpt:project:g-p-net', 'codex:project:L3', 'chatgpt:project:g-p-jp']));
+  set.run(owner, 'chatgpt-sidebar-state-v2', JSON.stringify({ acct: { projects: [{ id: 'g-p-net', name: 'net' }, { id: 'g-p-jp', name: 'reading' }] } }));
+  db.close();
+  const later = new Date(Date.now() + 5000); fs.utimesSync(path.join(home, '.codex-global-state.sqlite'), later, later);
+  const index = projects.index(rows);
+  assert.deepEqual(index.projects.map(item => item.name), ['one', 'net', 'three']);
+  assert.equal(index.resolve({ id: 't2', cwd: '/w/one' })?.name, 'three'); // an assignment only the table has
+  assert.equal(index.resolve({ id: 't3', cwd: '/w/one' }), null);
+  assert.deepEqual(new CodexChatgpt({ codexHome: home }).read().projects.map(item => item.id), ['codex:project:L1', 'chatgpt:project:g-p-net', 'codex:project:L3', 'chatgpt:project:g-p-jp']);
+  // Without a unified order the older list is the order, as before.
+  const plain = new sqlite.DatabaseSync(path.join(home, '.codex-global-state.sqlite'));
+  plain.exec("DELETE FROM settings WHERE key = 'unified-sidebar-project-order-v1'"); plain.close();
+  const latest = new Date(Date.now() + 9000); fs.utimesSync(path.join(home, '.codex-global-state.sqlite'), latest, latest);
+  assert.deepEqual(projects.index(rows).projects.map(item => item.name), ['net', 'one', 'three']);
+  // A JSON file written after the table (an older app run again) is the one read.
+  const newest = new Date(Date.now() + 20000); fs.utimesSync(path.join(home, '.codex-global-state.json'), newest, newest);
+  assert.equal(projects.index(rows).resolve({ id: 't2', cwd: '/w/one' })?.name, 'one');
 });
 
 test('Codex lists every page of threads once, each with its project', async t => {

@@ -27,9 +27,12 @@ function asarIndex(archive: string): AsarIndex {
     return index;
   } finally { fs.closeSync(fd); }
 }
-function readAsarFile(archive: string, pattern: RegExp): { path: string; data: Buffer } | null {
+// Of several files the pattern fits, the first; with `largest`, the biggest (an app that ships a
+// picture whole and again as a cut-down copy under the same name: the whole one is wanted).
+function readAsarFile(archive: string, pattern: RegExp, { largest = false }: { largest?: boolean } = {}): { path: string; data: Buffer } | null {
   const index = asarIndex(archive);
-  const entry = index.files.find(file => pattern.test(file.path) && Number.isFinite(file.offset));
+  const fits = index.files.filter(file => pattern.test(file.path) && Number.isFinite(file.offset));
+  const entry = largest ? fits.reduce<AsarEntry | undefined>((best, file) => (!best || file.size > best.size ? file : best), undefined) : fits[0];
   if (!entry) return null;
   const fd = fs.openSync(archive, 'r');
   try { const data = Buffer.alloc(entry.size); fs.readSync(fd, data, 0, entry.size, index.base + entry.offset); return { path: entry.path, data }; }

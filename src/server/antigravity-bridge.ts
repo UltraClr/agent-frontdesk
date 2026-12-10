@@ -443,7 +443,10 @@ class AntigravityBridge extends EventEmitter {
       if (item['parent_conversation_id'] || item['agent_name']) return false;
       if ('project_id' in item) {
         if (!asText(item['title']) && !asText(item['preview'])) return false;
-        if (item['project_id'] === '' && Number(item['last_user_input_step_index']) < 0) return false;
+        // A conversation nobody has typed into is not listed. Its time of last input is empty or the
+        // zero date; the index of that input is no sign of it (the desktop lists conversations that
+        // have one of -1: on 2026-12-09 thirteen of them, the two newest among them).
+        if (item['project_id'] === '' && Number(item['last_user_input_step_index']) < 0 && /^(0001-|$)/.test(asText(item['last_user_input_time']))) return false;
       }
       return true;
     }).slice(0, 200);

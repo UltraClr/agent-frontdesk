@@ -14,10 +14,13 @@ import type { Character, PluginAbout, PluginSetup } from '../../shared/contract.
 // the pixel Clawd from the app's sprite data, and the Anthropic Sans faces the Code tab uses.
 const DEFAULT_ASAR = appAsar('claude');
 let APP_ASAR = DEFAULT_ASAR;
-const FONTS: Readonly<Record<string, RegExp>> = {
-  'claude-font-text': /main_window\/assets\/AnthropicSansMicro-Text-Variable-[^/]+\.woff2$/,
-  'claude-font-roman': /main_window\/assets\/AnthropicSans-Roman-Variable-[^/]+\.woff2$/,
-  'claude-font-italic': /main_window\/assets\/AnthropicSans-Italic-Variable-[^/]+\.woff2$/,
+// Each face where the app's main window keeps it, then wherever else the app carries it: the
+// build of 2026-12-04 dropped the Micro Text face from the window's own assets and ships it only
+// with the pages it frames (resources/frame/runtime/_runtime), under a name with a version in it.
+const FONTS: Readonly<Record<string, readonly RegExp[]>> = {
+  'claude-font-text': [/main_window\/assets\/AnthropicSansMicro-Text-Variable-[^/]+\.woff2$/, /\/AnthropicSansMicro-Text-Variable[^/]*\.woff2$/],
+  'claude-font-roman': [/main_window\/assets\/AnthropicSans-Roman-Variable-[^/]+\.woff2$/, /\/AnthropicSans-Roman-Variable[^/]*\.woff2$/],
+  'claude-font-italic': [/main_window\/assets\/AnthropicSans-Italic-Variable-[^/]+\.woff2$/, /\/AnthropicSans-Italic-Variable[^/]*\.woff2$/],
 };
 // "Laptop": Clawd idle in frame 0, typing on a laptop in frames 18–33.
 const IDLE_FRAME = 0, WORK_FRAMES = [18, 34];
@@ -103,8 +106,14 @@ export const setup: PluginSetup = ({ config = {}, registerEngine, registerAsset 
   let sprite: Clawd | null | undefined;
   const loadSprite = (): Clawd | null => { if (sprite === undefined) { try { sprite = fs.existsSync(APP_ASAR) ? clawdSprite() : null; } catch { sprite = null; } } return sprite; };
   registerAsset?.('claude', () => { const art = loadSprite(); return art && { type: 'image/svg+xml', data: art.svg }; });
-  for (const [name, pattern] of Object.entries(FONTS)) {
-    registerAsset?.(name, () => { try { const file = fs.existsSync(APP_ASAR) && readAsarFile(APP_ASAR, pattern); return file ? { type: 'font/woff2', data: file.data } : null; } catch { return null; } });
+  for (const [name, patterns] of Object.entries(FONTS)) {
+    registerAsset?.(name, () => {
+      try {
+        if (!fs.existsSync(APP_ASAR)) return null;
+        for (const pattern of patterns) { const file = readAsarFile(APP_ASAR, pattern); if (file) return { type: 'font/woff2', data: file.data }; }
+        return null;
+      } catch { return null; }
+    });
   }
   // Claude-only tools: its end-of-turn card, its step list, and the preview card of its Browser pane.
   const disposers = [

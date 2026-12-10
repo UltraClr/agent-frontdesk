@@ -10,9 +10,19 @@ import { appAsar, appIconFile } from '../services/desktop-places.js';
 import type { Character, PluginAbout, PluginSetup } from '../../shared/contract.js';
 // The Codex character as the ChatGPT desktop app draws it: an 8 x 11 sprite sheet whose
 // first frame is the idle pose and whose eighth row is the "typing on a laptop" loop.
+// The app kept its page's files in app.asar; since its build of 2026-12 they are an archive of
+// their own beside it, webview.asar, which also holds a second sheet of the same name that is
+// only the first row (the idle pose). So both archives are looked in, and the largest sheet is it.
 const SPRITE = /\/webview\/assets\/codex-spritesheet-v\d+\.[0-9a-f]+\.webp$/;
 const CHARACTER: Character = { kind: 'sprite', url: '/api/characters/codex', columns: 8, rows: 11, cell: [192, 208], idle: [0, 0], working: { row: 7, frames: 6 } };
 const DEFAULT_ASAR = appAsar('codex');
+/** The character's sheet from the installed app whose app.asar this is, or null when it has none. */
+export function spriteSheet(archive: string): Buffer | null {
+  for (const file of [archive, path.join(path.dirname(archive), 'webview.asar')]) {
+    try { const sheet = fs.statSync(file).isFile() ? readAsarFile(file, SPRITE, { largest: true }) : null; if (sheet) return sheet.data; } catch { /* not there, or not an archive: the next one */ }
+  }
+  return null;
+}
 // Who this is, the same whether the agent is on or off (the engine below is registered with it).
 const IDENTITY = { id: 'codex', label: 'Codex', description: 'Codex desktop', priority: 10, accent: '#5B7BFA' } as const;
 /** The agent as the console lists it before it is set up: found when the desktop app is on this machine (~/.codex alone is the command-line tool's, which the console does not drive). */
@@ -24,7 +34,7 @@ export const setup: PluginSetup = ({ config, registerEngine, registerAsset }) =>
   const archive = config.chatgptAppAsar || DEFAULT_ASAR;
   let sprite: Buffer | null | undefined;
   const loadSprite = (): Buffer | null => {
-    if (sprite === undefined) { try { sprite = fs.existsSync(archive) ? readAsarFile(archive, SPRITE)?.data || null : null; } catch { sprite = null; } }
+    if (sprite === undefined) sprite = spriteSheet(archive);
     return sprite;
   };
   registerAsset?.('codex', () => { const data = loadSprite(); return data && { type: 'image/webp', data }; });

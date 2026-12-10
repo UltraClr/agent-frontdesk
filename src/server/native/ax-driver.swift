@@ -477,6 +477,17 @@ do {
     usleep(100_000); stale()
   }
   pageEmpty = !ready && size(root()) < 40
+  // The person asked to be taken to the desktop (show-session, open-file), and its page is not in
+  // the tree: the app comes to the front now instead of at the end. That is where they asked to
+  // go, and it is also what builds the page (a Chromium window that has not been drawn since the
+  // switch was set, one that sat on another Space since the app restarted, has no tree until it is).
+  if pageEmpty, ["show-session", "open-file"].contains(args.first ?? "") {
+    app.activate(options: [.activateAllWindows])
+    let asked = Date()
+    while !ready && Date().timeIntervalSince(asked) < 8 { usleep(150_000); stale(); ready = built() }
+    pageEmpty = !ready && size(root()) < 40
+    trace("page empty, brought to the front: \(ready ? "ready" : pageEmpty ? "still empty" : "not ready")")
+  }
   // The tree can still be mid-build while the window is already on screen (Electron).
   // refresh() only pokes an off-screen window, so retry a few reads before giving up.
   if pageEmpty, onScreen(), let command = args.first, !["probe", "space", "chat-status", "warm"].contains(command) {
