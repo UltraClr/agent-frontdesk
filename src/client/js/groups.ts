@@ -561,7 +561,11 @@ export class GroupPanel {
     const inFlight = !item.outcome && (item.state === 'sent' || item.state === 'waiting') && !item.creatingMember;
     const stopTurn = inFlight ? `<button type="button" data-group-delivery-interrupt="${escape(item.id)}" title="${t('只停止这一轮，不会取消已派发的其他工作')}">${t('停止这一轮')}</button>` : '';
     const revision = showRevision && item.taskRevision !== undefined ? t('第 {n} 版', { n: item.taskRevision }) : '';
-    const meta = [revision, item.removedMember ? t('已移出群聊') : ''].filter(Boolean).join(' · ');
+    // Shown under the messages, a delivery may belong to an earlier task than the one running now:
+    // say so, and when it went out, instead of leaving a bare row that looks like this task's.
+    const carried = !showRevision && !!room.task && !!item.taskId && item.taskId !== room.task.id;
+    const meta = [carried ? t('上一轮任务') : '', carried ? atLabel(item.dispatched || undefined) : '',
+      revision, item.removedMember ? t('已移出群聊') : ''].filter(Boolean).join(' · ');
     const tone = taskTone(item.outcome || (item.state === 'sent' && (!item.nativeTurn || item.awaitingOutcome) ? 'confirming' : item.state));
     return `<div class="group-delivery">
       <span class="group-delivery-face" aria-hidden="true">${this.face(item.engine)}</span>
