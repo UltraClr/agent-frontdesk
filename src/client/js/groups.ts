@@ -508,7 +508,12 @@ export class GroupPanel {
     const before = this.before === undefined ? (this.archive ? this.archive.before : room.before) : this.before;
     const messages = [...this.older, ...(this.archive?.messages || room.messages)];
     const distinct = new Map(messages.map(message => [message.id, message]));
-    const rows = [...distinct.values()].map(message => this.renderMessage(message, distinct)).join('');
+    // A member reply that lands after the host's last word on a finished task is an addendum: it is
+    // shown where it arrived, but said to be one, or it reads as if the conclusion were incomplete.
+    const ended = !!room.task && ['completed', 'partial', 'cancelled', 'failed'].includes(room.task.state);
+    const hostSeq = ended ? Math.max(0, ...messages.filter(message => message.kind === 'host').map(message => message.seq)) : 0;
+    const late = new Set(ended ? messages.filter(message => message.kind === 'member' && message.seq > hostSeq).map(message => message.id) : []);
+    const rows = [...distinct.values()].map(message => this.renderMessage(message, distinct, late.has(message.id))).join('');
     const waiting = room.deliveries.filter(item => !room.task || item.taskId !== room.task.id).map(item => this.renderDelivery(room, item)).join('');
     const empty = !rows && !waiting && room.state === 'ready' ? `<div class="group-empty">${icon('messages-square')}<h2>${t('开始讨论')}</h2><p>${t('可以请群主组织讨论，也可以直接给某个成员发消息。')}</p></div>` : '';
     const latest = this.archive ? `<button class="group-older" data-group-latest type="button">${icon('arrow-down')}${t('返回最新发言')}</button>` : '';
@@ -725,7 +730,7 @@ export class GroupPanel {
     this.updateTaskAction();
   }
 
-  private renderMessage(message: GroupMessage, messages: Map<string, GroupMessage>) {
+  private renderMessage(message: GroupMessage, messages: Map<string, GroupMessage>, late = false) {
     const reply = message.replyTo && messages.get(message.replyTo);
     const author = message.template ? t('你') + ' · ' + t(message.template === 'proposals' ? '双案提案' : '证据复核')
       : message.kind === 'user' ? t('你') + ' → ' + (message.author || t('群主'))
@@ -734,7 +739,7 @@ export class GroupPanel {
       : message.kind === 'host' && this.room ? this.face(this.room.engine) : '';
     const sources = (message.sources || []).map((id, index) => `<a data-group-link href="#group/${enc(this.id)}/${enc(id)}">${t('依据')} ${index + 1}</a>`).join('');
     return `<article class="group-message" data-kind="${message.kind}" data-message-id="${escape(message.id)}">
-      <header>${face ? `<span class="group-message-face" aria-hidden="true">${face}</span>` : ''}<strong>${escape(author || t('群聊'))}</strong>${message.at ? `<time class="group-message-time" datetime="${new Date(message.at).toISOString()}">${escape(atLabel(message.at))}</time>` : ''}${message.taskRevision && message.taskRevision > 1 ? `<span class="group-message-tag">${t('第 {n} 版', { n: message.taskRevision })}</span>` : ''}${message.decision ? `<span class="group-message-tag is-decision">${t('结论')}</span>` : ''}</header>
+      <header>${face ? `<span class="group-message-face" aria-hidden="true">${face}</span>` : ''}<strong>${escape(author || t('群聊'))}</strong>${message.at ? `<time class="group-message-time" datetime="${new Date(message.at).toISOString()}">${escape(atLabel(message.at))}</time>` : ''}${message.taskRevision && message.taskRevision > 1 ? `<span class="group-message-tag">${t('第 {n} 版', { n: message.taskRevision })}</span>` : ''}${message.decision ? `<span class="group-message-tag is-decision">${t('结论')}</span>` : ''}${late ? `<span class="group-message-tag" title="${t('任务已结束，群主不会再据此更新结论')}">${t('补充')}</span>` : ''}</header>
       ${reply ? `<blockquote>${escape(reply.text.slice(0, 150))}</blockquote>` : ''}
       <div class="markdown">${markdown(message.kind === 'notice' || !message.native && message.kind === 'member' ? say(message.text) : message.text)}</div>
       <footer>${sources}${message.replaces ? `<a data-group-link href="#group/${enc(this.id)}/${enc(message.replaces)}">${t('查看被取代的结论')}</a>` : ''}
