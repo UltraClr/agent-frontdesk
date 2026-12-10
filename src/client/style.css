@@ -2406,6 +2406,11 @@ a.coordinator-task:focus-visible { outline-offset: -2px; }
 .group-composer:not([hidden]) { display: grid; flex: none; gap: 7px; min-width: 0; margin: 3px var(--group-gutter) 15px; padding: 9px; border: 1px solid var(--border); background: var(--ground); border-radius: 13px; }
 .group-composer:focus-within { border-color: color-mix(in srgb, var(--accent) 36%, var(--border)); }
 .group-composer-toolbar { display: flex; flex-wrap: wrap; gap: 6px 9px; align-items: center; }
+.group-outbound { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+.group-outbound[hidden] { display: none; }
+.group-outbound::before { content: ''; width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--accent); animation: group-outbound-pulse 1.4s ease-in-out infinite; }
+@keyframes group-outbound-pulse { 0%, 100% { opacity: .3; } 50% { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .group-outbound::before { animation: none; } }
 .group-composer label, .group-quote { display: flex; gap: 5px; align-items: center; min-width: 0; font-size: 12px; color: var(--muted); }
 .group-composer label { max-width: 100%; }
 .group-composer label > span:first-child { white-space: nowrap; }

@@ -29,6 +29,8 @@ const nativeLink = (engine: string, id: string, turn?: string) => '#' + [engine,
 const post = (body: unknown, method = 'POST') => ({ method, body: JSON.stringify(body) });
 const getLocal = (key: string) => { try { return localStorage.getItem(key); } catch { return null; } };
 const setLocal = (key: string, value: string) => { try { localStorage.setItem(key, value); } catch { /* A private browser can refuse storage. */ } };
+const elapsed = (seconds: number) => seconds < 60 ? t('{n} 秒', { n: seconds })
+  : seconds < 3600 ? t('{n} 分钟', { n: Math.floor(seconds / 60) }) : t('{n} 小时', { n: Math.floor(seconds / 3600) });
 const atLabel = (at?: number) => {
   if (!at) return '';
   const date = new Date(at), time = date.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
@@ -213,6 +215,7 @@ export class GroupPanel {
   private archive?: GroupMessagePage;
   private draft: Draft = { text: '', member: '', replyTo: '' };
   private expanded = new Set<string>();
+  private sent = { label: '', at: 0 };
   private readonly list: HTMLElement;
   private readonly title: HTMLElement;
   private readonly topic: HTMLElement;
@@ -222,6 +225,7 @@ export class GroupPanel {
   private taskMarkup = '';
   private readonly timeline: HTMLElement;
   private readonly form: HTMLFormElement;
+  private readonly outbound: HTMLElement;
   private readonly input: HTMLTextAreaElement;
   private readonly receiver: HTMLSelectElement;
   private readonly taskAction: HTMLSelectElement;
@@ -253,6 +257,7 @@ export class GroupPanel {
       <div class="group-task-panel" hidden></div>
       <section class="group-messages" aria-label="${t('群聊')}" tabindex="0"></section>
       <form class="group-composer">
+        <div class="group-outbound" role="status" hidden></div>
         <div class="group-quote" hidden></div>
         <textarea required maxlength="12000" aria-label="${t('发送群消息')}" placeholder="${t('发送群消息')}" title="${t('Enter 发送 · Shift Enter 换行')}"></textarea>
         <div class="group-composer-toolbar">
@@ -271,6 +276,7 @@ export class GroupPanel {
     this.taskPanel = panel.querySelector('.group-task-panel')!;
     this.timeline = panel.querySelector('.group-messages')!;
     this.form = panel.querySelector('form')!;
+    this.outbound = panel.querySelector('.group-outbound')!;
     this.input = panel.querySelector('textarea')!;
     this.receiver = panel.querySelector('select')!;
     this.taskAction = panel.querySelector('[data-group-task-action] select')!;
@@ -330,7 +336,7 @@ export class GroupPanel {
     setInterval(() => {
       if (document.hidden || this.sidebar.hidden) return;
       void this.refreshDirectory();
-      if (this.id) void this.refresh();
+      if (this.id) { void this.refresh(); this.renderOutbound(); }
     }, 3000);
   }
 
@@ -403,6 +409,8 @@ export class GroupPanel {
       this.id = id;
       this.room = undefined;
       this.target = message || getLocal('frontdesk:group:anchor:' + id) || '';
+      this.sent = { label: '', at: 0 };
+      this.sent = { label: '', at: 0 };
       this.older = [];
       this.before = undefined;
       this.archive = undefined;
@@ -526,6 +534,7 @@ export class GroupPanel {
       if (kept) this.timeline.scrollTop += kept.getBoundingClientRect().top - this.timeline.getBoundingClientRect().top - keepOffset;
     }
     this.target = '';
+    this.renderOutbound();
     if (!this.archive) setLocal('frontdesk:group:read:' + room.id, String(room.latest));
     this.drawDirectory();
   }
@@ -547,6 +556,27 @@ export class GroupPanel {
       toggle.textContent = open ? t('收起') : t('展开全文');
       body.after(toggle);
     }
+  }
+
+  // What the composer is doing: the message just sent, and who is answering it right now. Without
+  // it a send looks like nothing happened until a reply arrives.
+  private renderOutbound() {
+    const room = this.room, parts: string[] = [];
+    if (this.sending) parts.push(t('正在发送…'));
+    else {
+      if (this.sent.label && Date.now() - this.sent.at < 6000) parts.push(t('已发送给 {name}', { name: this.sent.label }));
+      const live = (room?.deliveries || []).filter(item => !item.outcome && (item.state === 'sent' || item.state === 'waiting') && !item.creatingMember);
+      for (const item of live.slice(0, 2)) {
+        const name = item.kind === 'host' ? t('群主')
+          : room?.members.find(member => member.engine === item.engine && (member.id === item.memberId || member.id === item.target))?.alias || this.label(item.engine);
+        const since = item.dispatched ? Math.max(0, Math.round((Date.now() - item.dispatched) / 1000)) : 0;
+        parts.push(t('{name} 正在回复 · 已 {time}', { name, time: elapsed(since) }));
+      }
+      if (live.length > 2) parts.push(t('等 {n} 轮', { n: live.length }));
+      if (!live.length && room?.task && ['queued', 'confirming', 'running', 'waiting'].includes(room.task.state)) parts.push(t('群主正在推进任务'));
+    }
+    this.outbound.hidden = !parts.length;
+    this.outbound.textContent = parts.join(' · ');
   }
 
   private renderDelivery(room: GroupView, item: GroupDelivery, showRevision = false) {
@@ -748,6 +778,8 @@ export class GroupPanel {
     const id = this.id;
     const generation = ++this.roomGeneration;
     this.sending = true;
+    const sentTo = this.receiver.value ? (this.receiver.selectedOptions[0]?.textContent || '').trim() : t('群主');
+    this.renderOutbound();
     this.writingRoom = id;
     const submit = this.form.querySelector<HTMLButtonElement>('button[type=submit]')!;
     submit.disabled = true;
@@ -761,9 +793,10 @@ export class GroupPanel {
       }
       if (generation !== this.roomGeneration) return;
       this.draft = { text: '', member: this.receiver.value, replyTo: '' }; this.input.value = ''; this.save();
+      this.sent = { label: sentTo, at: Date.now() };
       this.render(updated);
     } catch (err) { if (this.id === id && generation === this.roomGeneration) this.status.textContent = messageOf(err); }
-    finally { this.sending = false; this.writingRoom = ''; submit.disabled = false; }
+    finally { this.sending = false; this.writingRoom = ''; submit.disabled = false; this.renderOutbound(); }
   }
 
   private async action(event: MouseEvent) {
