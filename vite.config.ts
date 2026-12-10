@@ -12,7 +12,9 @@ const backend = { target: `http://127.0.0.1:${api}`, ws: false };
 export default defineConfig({
   root: 'src/client',
   publicDir: 'public',
-  plugins: [{ name: 'clean-dist-server', apply: 'build', buildStart() {
+  // `tsc` overwrites what it recompiles, so a page-only rebuild needs no wipe; a machine whose file
+  // guard refuses a bulk delete can skip it too.
+  plugins: process.env.FRONTDESK_SKIP_DIST_CLEAN === '1' ? [] : [{ name: 'clean-dist-server', apply: 'build', buildStart() {
     for (const dir of ['dist/server', 'dist/shared']) {
       fs.rmSync(path.resolve(import.meta.dirname, dir), { recursive: true, force: true });
     }

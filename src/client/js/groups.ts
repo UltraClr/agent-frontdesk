@@ -747,6 +747,7 @@ export class GroupPanel {
         <button type="button" data-group-quote="${escape(message.id)}">${t('回复这条')}</button>
         ${message.kind === 'user' && !message.author && message.taskId && message.taskRevision ? `<button type="button" data-group-results="${escape(message.taskId)}" data-revision="${message.taskRevision}">${t('查看任务结果')}</button>` : ''}
         ${message.decision ? `<button type="button" data-group-report="${escape(message.id)}">${t('汇报给总控')}</button>` : ''}
+        ${late ? `<button type="button" data-group-absorb="${escape(message.id)}">${t('并入结论')}</button>` : ''}
       </footer>
     </article>`;
   }
@@ -855,6 +856,18 @@ export class GroupPanel {
         this.target = room.messages.at(-1)?.id || '';
         this.show(room.id);
         this.render(room);
+        return;
+      }
+      if (button.dataset['groupAbsorb']) {
+        // A late reply is only useful if it can reach the conclusion: answer the host with it quoted.
+        const quoted = button.dataset['groupAbsorb'];
+        button.disabled = true;
+        try {
+          const updated = await request<GroupView>(url(room.id) + '/messages', post({
+            key: crypto.randomUUID(), replyTo: quoted, text: t('把这条补充并入结论：给出更新后的结论，并说明它改变了什么。'),
+          }));
+          if (this.id === room.id) this.render(updated);
+        } catch (error) { this.status.textContent = messageOf(error); button.disabled = false; }
         return;
       }
       if (button.dataset['groupMemberConfig']) {
