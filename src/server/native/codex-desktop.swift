@@ -97,12 +97,40 @@ func applySettings() throws -> [String] {
       let roots = windows.isEmpty ? [root()] : windows
       return roots.flatMap { box in within(box) { role($0) == "AXMenuItem" || role($0) == "AXRadioButton" } }
     }
+    // The menu may write a row a little differently from the catalog: the provider with or without
+    // its space ("ReeliverseAPI 3" / "Reeliverse API 3"), the model without its "GPT-", a trailing
+    // note. A row that carries the model's own words and, where one does, the provider's, is it; the
+    // shortest such row wins, so "6.2 Sol" is chosen over "6.2 Sol Extended".
+    let core = names[0].components(separatedBy: " · ")[0]
+    let short = core.hasPrefix("gpt ") ? String(core.dropFirst(4)) : core
+    let provider = names[0].components(separatedBy: " · ").dropFirst().joined(separator: " · ")
+    let tight = provider.replacingOccurrences(of: " ", with: "")
+    func loose(_ rows: [AXUIElement]) -> AXUIElement? {
+      let hits = rows.filter { row in
+        let n = norm(name(row))
+        return n.contains(short) || n.contains(core)
+      }
+      guard !hits.isEmpty else { return nil }
+      let withProvider = hits.filter { row in
+        let n = norm(name(row))
+        return !tight.isEmpty && (n.contains(tight) || n.contains(provider))
+      }
+      let pool = withProvider.isEmpty ? hits : withProvider
+      return pool.min { norm(name($0)).count < norm(name($1)).count }
+    }
     for _ in 0..<12 {
       wait(0.2)
-      choice = names.lazy.compactMap { want in modelChoices().first { norm(name($0)) == want } }.first
+      let rows = modelChoices()
+      choice = names.lazy.compactMap { want in rows.first { norm(name($0)) == want } }.first
+      if choice == nil { choice = loose(rows) }
       if choice != nil { break }
     }
-    guard let choice else { throw Stop(code: "model_unavailable", message: "Codex 桌面版的模型菜单里没有 \(model)") }
+    guard let choice else {
+      // What the menu does offer, so a name the console cannot match is a fact, not a guess.
+      let offered = Array(Set(modelChoices().map { name($0) }.filter { !$0.isEmpty })).sorted().prefix(6)
+      let seen = offered.isEmpty ? "" : "（菜单里有：\(offered.joined(separator: " / "))）"
+      throw Stop(code: "model_unavailable", message: "Codex 桌面版的模型菜单里没有 \(model)\(seen)")
+    }
     press(choice)
     for _ in 0..<12 { wait(0.2); if !expanded(button) { break } }
     close(menu)
